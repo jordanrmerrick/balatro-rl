@@ -297,6 +297,9 @@ def test_red_card_and_flash_card():
 
 
 def test_hallucination_on_pack_open(monkeypatch):
+    from helpers import isolate_registry
+
+    isolate_registry(monkeypatch, CONSUMABLES)
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot", _Tarot())
     run = make_run(["j_hallucination"])
     force_chance(monkeypatch, 0)

@@ -24,6 +24,9 @@ class _Spectral(ConsumableDef):
 
 @pytest.fixture
 def test_consumables(monkeypatch):
+    from helpers import isolate_registry
+
+    isolate_registry(monkeypatch, CONSUMABLES)
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot", _Tarot())
     monkeypatch.setitem(CONSUMABLES, "c_test_spectral", _Spectral())
 

@@ -166,6 +166,9 @@ class _TestTarot(ConsumableDef):
 
 
 def test_8_ball_creates_tarots_with_room(monkeypatch):
+    from helpers import isolate_registry
+
+    isolate_registry(monkeypatch, CONSUMABLES)
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot_a", _TestTarot("c_test_tarot_a"))
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot_b", _TestTarot("c_test_tarot_b"))
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot_c", _TestTarot("c_test_tarot_c"))

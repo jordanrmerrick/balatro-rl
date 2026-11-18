@@ -16,3 +16,13 @@ def score(played, held="", jokers=(), run=None, **kw):
     p = cards(played) if isinstance(played, str) else played
     h = (cards(held) if held else []) if isinstance(held, str) else held
     return score_hand(run, p, h)
+
+
+def isolate_registry(monkeypatch, table, keep=()):
+    """Temporarily remove every entry of a registry dict except ``keep``.
+
+    Use before registering throwaway test content so pools only see it, e.g.
+    ``isolate_registry(monkeypatch, CONSUMABLES)``. Restored after the test."""
+    for k in list(table):
+        if k not in keep:
+            monkeypatch.delitem(table, k)

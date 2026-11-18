@@ -152,7 +152,11 @@ class SearchRoundPolicy:
                 for c in active:
                     self._evaluate(c, scorer, belief, take)
                 used += len(take)
-                if len(active) > 2 and used < self.samples:
+                # Only prune once some candidate has cleared: with zero clears
+                # everywhere the ranking is just tie-break noise, and pruning
+                # could drop the only line that can win (e.g. a flush draw).
+                if (len(active) > 2 and used < self.samples
+                        and any(c.cleared for c in active)):
                     active = sorted(active, key=lambda c: c.value,
                                     reverse=True)[: (len(active) + 1) // 2]
                 chunk *= 2

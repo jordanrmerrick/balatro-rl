@@ -75,7 +75,10 @@ def test_registry_and_min_antes():
     assert {t.min_ante for t in TAGS.values()} == {1, 2}
 
 
-def test_uncommon_and_rare_tags_put_free_jokers_in_shop():
+def test_uncommon_and_rare_tags_put_free_jokers_in_shop(monkeypatch):
+    from helpers import isolate_registry
+
+    isolate_registry(monkeypatch, JOKERS, keep=("j_joker", "j_greedy_joker", "j_jolly_joker", "j_hack", "j_baron", "j_ride_the_bus"))
     run = new_run(seed=1)
     add_tag(run, "tag_uncommon")
     add_tag(run, "tag_rare")
@@ -85,7 +88,10 @@ def test_uncommon_and_rare_tags_put_free_jokers_in_shop():
     assert JOKERS["j_hack"].rarity is Rarity.UNCOMMON and run.tags == []
 
 
-def test_extra_joker_tag_waits_for_reroll():
+def test_extra_joker_tag_waits_for_reroll(monkeypatch):
+    from helpers import isolate_registry
+
+    isolate_registry(monkeypatch, JOKERS, keep=("j_joker", "j_greedy_joker", "j_jolly_joker", "j_hack", "j_baron", "j_ride_the_bus"))
     run = new_run(seed=1)
     for _ in range(3):
         add_tag(run, "tag_uncommon")
