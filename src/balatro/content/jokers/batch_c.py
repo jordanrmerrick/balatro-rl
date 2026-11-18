@@ -606,7 +606,6 @@ class Campfire(JokerDef):
         inst.state["sold"] += 1
 
     def consumable_sold(self, run, inst, cons):
-        # Core does not emit consumable_sold yet (see Core requests).
         inst.state["sold"] += 1
 
     def round_end(self, run, inst, boss):
@@ -945,14 +944,7 @@ class Chicot(JokerDef):
 
     def added(self, run, inst):
         # Obtained during a boss blind: disable it now (the engine checks the
-        # flag only when a blind starts).
-        # RULE-UNSURE: effects already applied in the boss's on_blind_start
-        # (e.g. The Water's 0 discards) are not undone.
-        r = run.round
-        if r is not None and r.boss_active:
-            from ...engine import refresh_debuffs
+        # flag only when a blind starts). disable_boss undoes the boss's setup.
+        from ...engine import disable_boss
 
-            r.boss_active = False
-            refresh_debuffs(run)
-            for c in r.hand:
-                c.face_down = False
+        disable_boss(run)

@@ -10,9 +10,9 @@ Order (matches the game closely enough for play; see docs/SPEC.md):
    card chips -> enhancement -> seal money -> card edition -> jokers ``card_scored``.
 6. Each card held in hand, left to right, repeated 1 + red seal + Mime:
    steel x1.5 -> jokers ``card_held``.
-7. Vouchers ``score_main`` (Observatory).
-8. Jokers left to right: joker edition (foil/holo) -> ``main`` -> every joker's
+7. Jokers left to right: joker edition (foil/holo) -> ``main`` -> every joker's
    ``other_joker`` -> polychrome x1.5.
+8. Vouchers ``score_main`` (Observatory, after jokers as in the game).
 9. Deck ``final_score`` (Plasma).
 10. Score = floor(chips * mult). Jokers ``after``. Glass cards roll to shatter.
 
@@ -157,7 +157,8 @@ class ScoreContext:
 
 
 def _card_scored(ctx: ScoreContext, card: Card) -> None:
-    ctx.add_chips(card.base_chips(), repr(card))
+    src = "" if ctx.dry_run else repr(card)
+    ctx.add_chips(card.base_chips(), src)
     e = card.enhancement
     if e is Enhancement.MULT:
         ctx.add_mult(4, "mult card")
@@ -173,7 +174,7 @@ def _card_scored(ctx: ScoreContext, card: Card) -> None:
             ctx.lucky_triggered += 1
     if card.seal is Seal.GOLD:
         ctx.add_money(3, "gold seal")
-    _edition(ctx, card.edition, repr(card))
+    _edition(ctx, card.edition, src)
     for j in ctx.jokers:
         if not j.debuffed:
             j.defn.card_scored(ctx, j, card)
@@ -282,10 +283,6 @@ def score_hand(
                 if not j.debuffed:
                     j.defn.card_held(ctx, j, card)
 
-    # 7. vouchers
-    for v in run.vouchers:
-        VOUCHERS[v].score_main(ctx)
-
     # 8. jokers
     for j in jokers:
         if j.debuffed:
@@ -297,6 +294,10 @@ def score_hand(
                 k.defn.other_joker(ctx, k, j)
         if j.edition is Edition.POLYCHROME:
             ctx.x_mult(1.5, j.name + " polychrome")
+
+    # 8b. vouchers: consumable-area effects act after jokers (Observatory)
+    for v in run.vouchers:
+        VOUCHERS[v].score_main(ctx)
 
     # 9. deck
     deck = DECKS.get(run.deck_key)

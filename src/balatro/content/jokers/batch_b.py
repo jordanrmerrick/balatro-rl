@@ -480,24 +480,9 @@ class Luchador(JokerDef):
     eternal_compatible = False
 
     def sold(self, run, inst, **kw):
-        r = run.round
-        if r is None or r.blind.kind != "boss" or not r.boss_active:
-            return
-        boss = r.blind.boss
-        r.boss_active = False
-        if boss is not None:
-            # RULE-UNSURE: a disabled boss falls back to the standard 2x boss size
-            # (The Wall, Violet Vessel), per the wiki.
-            if boss.size != 2.0:
-                r.target = blind_target(run.ante, 2.0, run.scaling, run.blind_size_mult)
-            # RULE-UNSURE: undoing round setup (The Needle, The Manacle, ...) needs a
-            # boss hook; core has none yet, so call ``on_disable`` if a boss defines it.
-            undo = getattr(boss, "on_disable", None)
-            if undo is not None:
-                undo(run)
-        for c in r.hand + r.draw_pile + r.discard_pile:
-            c.debuffed = False
-            c.face_down = False
+        from ...engine import disable_boss
+
+        disable_boss(run)
 
 
 @register_joker
@@ -527,7 +512,7 @@ class GiftCard(JokerDef):
         for c in run.consumables:
             # ConsumableInstance has no sell-value field yet (see lane handoff, Core
             # requests); keep the bonus on the instance so core can read it.
-            c.extra_sell_value = getattr(c, "extra_sell_value", 0) + 1
+            c.extra_sell_value += 1
 
 
 @register_joker

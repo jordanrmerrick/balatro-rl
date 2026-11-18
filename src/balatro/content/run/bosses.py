@@ -257,7 +257,11 @@ class TheWater(_Boss):
     min_ante = 2
 
     def on_blind_start(self, run):
+        run.round.state["water_removed"] = run.round.discards_left
         run.round.discards_left = 0
+
+    def on_disable(self, run):
+        run.round.discards_left += run.round.state.pop("water_removed", 0)
 
 
 @register_boss
@@ -269,6 +273,13 @@ class TheManacle(_Boss):
     def on_blind_start(self, run):
         st = run.round.state
         st["hand_size_mod"] = st.get("hand_size_mod", 0) - 1
+
+    def on_disable(self, run):
+        st = run.round.state
+        st["hand_size_mod"] = st.get("hand_size_mod", 0) + 1
+        from ...engine import draw_to_hand
+
+        draw_to_hand(run)
 
 
 @register_boss
@@ -351,7 +362,11 @@ class TheNeedle(_Boss):
     size = 1.0
 
     def on_blind_start(self, run):
+        run.round.state["needle_removed"] = run.round.hands_left - 1
         run.round.hands_left = 1
+
+    def on_disable(self, run):
+        run.round.hands_left += run.round.state.pop("needle_removed", 0)
 
 
 @register_boss

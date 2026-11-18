@@ -224,6 +224,10 @@ class BossDef:
     def on_defeat(self, run: "Run") -> None:
         pass
 
+    def on_disable(self, run: "Run") -> None:
+        """Undo ``on_blind_start`` effects when disabled mid-round (called by
+        ``engine.disable_boss``)."""
+
 
 class TagDef:
     """Tags respond to run events by method name like jokers do, with signature

@@ -272,7 +272,7 @@ def test_observatory_needs_the_voucher_and_applies_before_jokers():
     assert score("AS AD", run=run).total == 32 * 6
     run.redeem_voucher("v_observatory")
     # SPEC order: vouchers score_main before jokers -> (2 * 1.5 + 4) mult.
-    assert score("AS AD", run=run).total == 32 * 7
+    assert score("AS AD", run=run).total == int(32 * 6 * 1.5)
 
 
 def test_observatory_dry_run_is_pure():

@@ -55,6 +55,7 @@ def new_run(
             s.apply(run)
     if d is not None:
         d.apply(run)
+    run.flags["starting_deck_size"] = len(run.deck)
     for k in jokers or []:
         run.add_joker(k, force=True)
     setup_ante(run)
@@ -173,7 +174,8 @@ def step(run: Run, action: A.Action, *, validate: bool = True) -> dict[str, Any]
             sell_joker(run, i)
         case A.SellConsumable(index=i):
             c = run.consumables.pop(i)
-            run.money += max(1, run.item_cost(c.defn.cost) // 2)
+            run.money += max(1, run.item_cost(c.defn.cost) // 2) + c.extra_sell_value
+            run.emit("consumable_sold", cons=c)
         case A.MoveJoker(src=s, dst=d):
             j = run.jokers.pop(s)
             run.jokers.insert(d, j)
@@ -242,9 +244,11 @@ def start_round(run: Run) -> None:
     )
     run.round_num += 1
     run.phase = Phase.ROUND
-    run.emit("blind_selected", blind=b)
+    # Boss setup runs before jokers react, as in the game (Burglar's +3 hands
+    # apply on top of The Needle's 1 hand).
     if run.round.boss_active and boss is not None:
         boss.on_blind_start(run)
+    run.emit("blind_selected", blind=b)
     draw_to_hand(run)
     run.emit("round_start")
 
@@ -303,6 +307,7 @@ def play_hand(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
     if pta is None or pta["ante"] != run.ante:
         pta = run.flags["played_this_ante"] = {"ante": run.ante, "uids": set()}
     boss = r.blind.boss
+    r.boss_triggered = False
     if r.boss_active and boss is not None:
         boss.on_hand_played(run, played)
     # Recorded after on_hand_played so The Pillar sees only earlier hands.
@@ -341,7 +346,45 @@ def play_hand(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
             info["game_over"] = True
     else:
         draw_to_hand(run)
+        _check_out_of_cards(run, info)
     return info
+
+
+def _check_out_of_cards(run: Run, info: dict[str, Any]) -> None:
+    """End the round if no cards are left to play (extra hands/discards can
+    exhaust the deck). Mr. Bones-style jokers still get their chance."""
+    r = run.round
+    if r is None or r.hand or r.draw_pile or r.score >= r.target:
+        return
+    for j in list(run.active_jokers()):
+        if j.defn.prevents_death(run, j):
+            win_round(run, saved=True)
+            info["round_won"] = True
+            info["saved"] = True
+            return
+    run.phase = Phase.GAME_OVER
+    info["game_over"] = True
+
+
+def disable_boss(run: Run) -> None:
+    """Disable the current boss mid-round (Luchador, Chicot obtained mid-blind):
+    undo its setup via ``BossDef.on_disable``, reset an unusual blind size to
+    the standard 2x, and clear debuffs and face-down cards."""
+    r = run.round
+    if r is None or not r.boss_active or r.blind.kind != "boss":
+        return
+    boss = r.blind.boss
+    r.boss_active = False
+    if boss is not None:
+        if boss.size != 2.0:
+            r.target = blind_target(run.ante, 2.0, run.scaling, run.blind_size_mult)
+        boss.on_disable(run)
+    r.forced_card_uid = None
+    for c in r.hand + r.draw_pile + r.discard_pile:
+        c.face_down = False
+    refresh_debuffs(run)
+    if r.score >= r.target and run.phase is Phase.ROUND:
+        win_round(run)
 
 
 def discard(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
@@ -364,7 +407,9 @@ def discard(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
     if r.boss_active and boss is not None:
         boss.on_discard(run, cards_)
     draw_to_hand(run)
-    return {"discarded": len(cards_)}
+    info: dict[str, Any] = {"discarded": len(cards_)}
+    _check_out_of_cards(run, info)
+    return info
 
 
 def interest(run: Run) -> int:
@@ -480,6 +525,7 @@ def use_consumable(run: Run, i: int, targets: tuple[int, ...]) -> None:
     c.defn.use(run, cards_)
     if c.defn.kind in (ConsumableKind.TAROT, ConsumableKind.PLANET) and c.key != "c_fool":
         run.flags["last_tarot_or_planet"] = c.key
+    run.flags.setdefault("consumable_keys_used", set()).add(c.key)
     counts = run.flags.setdefault("consumables_used", {})
     counts[c.defn.kind.value] = counts.get(c.defn.kind.value, 0) + 1
     run.emit("consumable_used", cons=c)

@@ -63,6 +63,7 @@ class JokerInstance:
 class ConsumableInstance:
     key: str
     edition: Edition | None = None  # only NEGATIVE is meaningful
+    extra_sell_value: int = 0  # Gift Card
     uid: int = field(default_factory=next_uid)
 
     @property
@@ -324,14 +325,17 @@ class Run:
         return None
 
     def joker_sell_value(self, inst: JokerInstance) -> int:
-        base = max(1, self.item_cost(inst.defn.cost) // 2)
+        from .shop.items import EDITION_SURCHARGE
+
+        cost = self.item_cost(inst.defn.cost + EDITION_SURCHARGE.get(inst.edition, 0))
+        base = max(1, cost // 2)
         return base + inst.extra_sell_value + inst.defn.sell_value_bonus(self, inst)
 
     def item_cost(self, base_cost: int) -> int:
         """Shop price after vouchers' discount (rounded like the game)."""
         import math
 
-        return max(1, math.floor(base_cost * (1 - self.discount) + 0.5))
+        return max(1, math.floor((base_cost + 0.5) * (1 - self.discount)))
 
     # ------------------------------------------------------------- events
     def emit(self, event: str, **kwargs) -> None:

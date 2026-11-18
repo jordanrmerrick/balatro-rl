@@ -113,10 +113,10 @@ def test_buy_voucher_redeems_and_is_gone_for_the_ante(content):
     run.ante = 2
     enter_shop(run)
     assert len(run.shop.vouchers) == 1
-    # Discounted voucher price: 10 * 0.75 = 7.5 -> 8
+    # Discounted voucher price, game formula: floor((10 + 0.5) * 0.75) = 7
     assert A.BuyVoucher(0) in legal_actions(run) and run.money == 10
     step(run, A.BuyVoucher(0))
-    assert run.money == 2
+    assert run.money == 3
 
 
 def test_buy_pack_opens_it(content):
@@ -256,4 +256,4 @@ def test_discount_voucher_reprices_shop(content):
     run.shop.packs = [I.make_pack(run, "arcana", "jumbo")]
     step(run, A.BuyVoucher(0))
     assert [i.cost for i in run.shop.cards] == [6, 0]  # 8 * 0.75
-    assert run.shop.packs[0].cost == 5  # 6 * 0.75 = 4.5 -> 5
+    assert run.shop.packs[0].cost == 4  # floor((6 + 0.5) * 0.75) = 4
