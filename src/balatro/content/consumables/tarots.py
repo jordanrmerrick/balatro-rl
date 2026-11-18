@@ -66,7 +66,9 @@ def poll_edition(
     ``guaranteed`` multiplies the odds by 25, giving foil 50% / holo 35% /
     polychrome 15% when ``no_negative`` (The Wheel of Fortune, Aura)."""
     mod = 25 if guaranteed else 1
-    rate = run.edition_rate
+    # A guaranteed edition ignores Hone/Glow Up (the game's poll_edition uses
+    # fixed odds in that branch).
+    rate = 1.0 if guaranteed else run.edition_rate
     x = run.rng.random(stream)
     if not no_negative and x > 1 - 0.003 * mod:
         return Edition.NEGATIVE

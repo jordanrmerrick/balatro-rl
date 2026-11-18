@@ -48,6 +48,7 @@ class RNG:
         return self.stream(name).randint(a, b)
 
     def fork(self, name: str) -> "RNG":
-        """A new independent RNG (used for dry-run scoring so it never consumes
-        the real streams)."""
-        return RNG(f"{self.seed}/fork/{name}/{self.stream('_fork').random()}")
+        """A new independent RNG for dry-run scoring. It neither reads nor
+        advances the real streams, so dry runs leave the run untouched (every
+        dry run with the same ``name`` sees the same luck)."""
+        return RNG(f"{self.seed}/fork/{name}")

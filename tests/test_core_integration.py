@@ -23,7 +23,7 @@ def test_disable_boss_restores_needle_water_manacle():
     run = _boss_round("bl_needle")
     assert run.round.hands_left == 1 and run.round.target == 300  # Needle is 1x
     disable_boss(run)
-    assert run.round.hands_left == 4 and run.round.target == 600
+    assert run.round.hands_left == 4 and run.round.target == 300  # Needle keeps 1x
     run = _boss_round("bl_water")
     disable_boss(run)
     assert run.round.discards_left == 3

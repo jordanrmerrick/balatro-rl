@@ -159,6 +159,12 @@ def buy_voucher(run: Run, i: int) -> dict:
         item.cost = I.list_price(run, item)
     for pack in listed_packs:
         pack.cost = I.make_pack(run, pack.kind, pack.size).cost
+    # Overstock / Overstock Plus restock the open shop's main row at once.
+    while len(shop.cards) < run.shop_slots:
+        item = I.main_row_item(run, exclude=[c.key for c in shop.cards if c.key])
+        if item is None:
+            break
+        shop.cards.append(item)
     return {"voucher": key, "cost": cost}
 
 

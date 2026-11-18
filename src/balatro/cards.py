@@ -126,7 +126,10 @@ class Card:
     def copy(self, new_uid: bool = True) -> "Card":
         c = Card(self.rank, self.suit, self.enhancement, self.edition, self.seal, self.perma_bonus)
         if not new_uid:
+            # Same card (dry-run clone): keep its per-round state too.
             c.uid = self.uid
+            c.debuffed = self.debuffed
+            c.face_down = self.face_down
         return c
 
     def __repr__(self) -> str:

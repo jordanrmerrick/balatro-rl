@@ -232,12 +232,14 @@ def test_voucher_requires_base(content):
     run = shop_run(seed=13)
     for ante in range(2, 30):
         run.ante = ante
+        run.flags["bosses_defeated"] = ante - 1
         enter_shop(run)
         assert "v_t_clearance_plus" not in run.shop.vouchers
     run.vouchers.append("v_t_clearance")
     seen = set()
     for ante in range(30, 60):
         run.ante = ante
+        run.flags["bosses_defeated"] = ante - 1
         enter_shop(run)
         seen |= set(run.shop.vouchers)
         assert "v_t_clearance" not in run.shop.vouchers

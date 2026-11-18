@@ -111,6 +111,7 @@ def test_buy_voucher_redeems_and_is_gone_for_the_ante(content):
     enter_shop(run)
     assert run.shop.vouchers == []  # still ante 1
     run.ante = 2
+    run.flags["bosses_defeated"] = 1  # the voucher changes when a boss is beaten
     enter_shop(run)
     assert len(run.shop.vouchers) == 1
     # Discounted voucher price, game formula: floor((10 + 0.5) * 0.75) = 7

@@ -105,16 +105,29 @@ def test_loyalty_card_every_sixth_hand():
     r = make_run(["j_loyalty_card"])
     totals = []
     for _ in range(12):
+        # The engine counts each hand before scoring it.
+        r.flags["hands_played_total"] = r.flags.get("hands_played_total", 0) + 1
         totals.append(score("AS AD", run=r).total)
-        r.emit("hand_played", ctx=None)
     assert totals == [64] * 5 + [256] + [64] * 5 + [256]
 
 
 def test_loyalty_card_counts_engine_hands():
     run = in_round(["j_loyalty_card"])
     scores = [play(run, "AS AD")["score"] for _ in range(3)]
-    assert scores == [64, 64, 64] and run.jokers[0].state["hands"] == 3
-    run.jokers[0].state["hands"] = 5
+    assert scores == [64, 64, 64] and run.flags["hands_played_total"] == 3
+    # The 6th hand since obtaining it: dry-run preview and real play agree.
+    run.flags["hands_played_total"] = 5
+    assert score_hand(run, cards("AS AD"), [], dry_run=True).total == 256
+    assert play(run, "AS AD")["score"] == 256
+
+
+def test_loyalty_card_counts_hands_while_debuffed():
+    run = in_round(["j_loyalty_card"])
+    run.jokers[0].debuffed = True  # e.g. Crimson Heart
+    for _ in range(3):
+        play(run, "AS AD")
+    run.jokers[0].debuffed = False
+    run.flags["hands_played_total"] = 5
     assert play(run, "AS AD")["score"] == 256
 
 

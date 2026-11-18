@@ -205,8 +205,7 @@ class Observatory(VoucherDef):
     requires = "v_telescope"
 
     def score_main(self, ctx):
-        # RULE-UNSURE: the game applies this after the jokers; SPEC step 6
-        # runs voucher score_main before them.
+        # Runs after the jokers, as in the game (scoring step 8).
         for cons in ctx.run.consumables:
             d = CONSUMABLES.get(cons.key)
             if d is not None and d.kind is ConsumableKind.PLANET and d.hand_type is ctx.hand:

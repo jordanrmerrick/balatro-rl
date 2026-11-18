@@ -227,6 +227,8 @@ def start_round(run: Run) -> None:
         size = BIG_MULT
     else:
         size = boss.size if boss is not None else 2.0
+        if boss is not None and "chicot" in run.flag_set() and size > 2.0:
+            size = 2.0  # a disabled Wall / Violet Vessel is a normal-size boss
     target = blind_target(run.ante, size, run.scaling, run.blind_size_mult)
     for c in run.deck:
         c.debuffed = False
@@ -251,6 +253,7 @@ def start_round(run: Run) -> None:
     run.emit("blind_selected", blind=b)
     draw_to_hand(run)
     run.emit("round_start")
+    _check_out_of_cards(run, {})
 
 
 def refresh_debuffs(run: Run) -> None:
@@ -351,10 +354,11 @@ def play_hand(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
 
 
 def _check_out_of_cards(run: Run, info: dict[str, Any]) -> None:
-    """End the round if no cards are left to play (extra hands/discards can
-    exhaust the deck). Mr. Bones-style jokers still get their chance."""
+    """End the round if the hand is empty after drawing: the deck ran out
+    (extra hands/discards) or the hand size fell to 0 (Ectoplasm, Ouija,
+    The Manacle). Mr. Bones-style jokers still get their chance."""
     r = run.round
-    if r is None or r.hand or r.draw_pile or r.score >= r.target:
+    if r is None or r.hand or r.score >= r.target:
         return
     for j in list(run.active_jokers()):
         if j.defn.prevents_death(run, j):
@@ -376,7 +380,7 @@ def disable_boss(run: Run) -> None:
     boss = r.blind.boss
     r.boss_active = False
     if boss is not None:
-        if boss.size != 2.0:
+        if boss.size > 2.0:  # The Wall / Violet Vessel shrink; The Needle keeps 1x
             r.target = blind_target(run.ante, 2.0, run.scaling, run.blind_size_mult)
         boss.on_disable(run)
     r.forced_card_uid = None
@@ -472,6 +476,7 @@ def win_round(run: Run, *, saved: bool = False) -> None:
     if is_boss:
         if b.boss is not None:
             b.boss.on_defeat(run)
+        run.flags["bosses_defeated"] = run.flags.get("bosses_defeated", 0) + 1
         run.ante += 1
         if run.ante > run.win_ante and not run.endless:
             run.won = True
@@ -529,3 +534,6 @@ def use_consumable(run: Run, i: int, targets: tuple[int, ...]) -> None:
     counts = run.flags.setdefault("consumables_used", {})
     counts[c.defn.kind.value] = counts.get(c.defn.kind.value, 0) + 1
     run.emit("consumable_used", cons=c)
+    if run.phase is Phase.ROUND and run.round is not None and not run.round.hand:
+        draw_to_hand(run)  # e.g. Immolate destroyed the whole hand
+        _check_out_of_cards(run, {})

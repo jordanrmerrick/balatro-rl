@@ -307,17 +307,23 @@ class LoyaltyCard(JokerDef):
 
     EVERY = 6
 
+    # Counts run-wide hands played since obtained (like the game's
+    # hands_played - hands_played_at_create), so hands played while debuffed
+    # (Crimson Heart) still count.
     def init_state(self):
-        # Hands played (including boss-blocked ones) since this card was obtained.
-        return {"hands": 0}
+        return {"start": None}
+
+    def added(self, run, inst):
+        inst.state["start"] = run.flags.get("hands_played_total", 0)
+
+    def hands_since(self, run, inst, dry_run: bool) -> int:
+        start = inst.state["start"] or 0
+        # The engine counts the hand before real scoring; dry runs preview it.
+        return run.flags.get("hands_played_total", 0) - start + (1 if dry_run else 0)
 
     def main(self, ctx, inst):
-        # The current hand is not yet counted (hand_played fires after scoring).
-        if (inst.state["hands"] + 1) % self.EVERY == 0:
+        if self.hands_since(ctx.run, inst, ctx.dry_run) % self.EVERY == 0:
             ctx.x_mult(4, self.name)
-
-    def hand_played(self, run, inst, **kw):
-        inst.state["hands"] += 1
 
 
 # ---------------------------------------------------------------------------
@@ -653,9 +659,19 @@ class ChaosTheClown(JokerDef):
     cost = 4
     blueprint_compatible = False
 
+    # +1 free reroll per shop while owned: granted on entering a shop, and
+    # immediately when obtained (or lost when removed) while a shop is open.
     def shop_enter(self, run, inst, **kw):
         if run.shop is not None:
             run.shop.free_rerolls += 1
+
+    def added(self, run, inst):
+        if run.shop is not None:
+            run.shop.free_rerolls += 1
+
+    def removed(self, run, inst):
+        if run.shop is not None and run.shop.free_rerolls > 0:
+            run.shop.free_rerolls -= 1
 
 
 # ---------------------------------------------------------------------------

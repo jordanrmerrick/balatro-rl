@@ -223,13 +223,16 @@ def test_ankh_destroys_others_but_not_eternal():
     assert set(keys) == {"j_hack", chosen[0]}
 
 
-def test_ankh_needs_jokers_and_room():
+def test_ankh_needs_a_joker_but_works_with_full_slots():
     run = in_round()
     run.add_consumable("c_ankh")
     assert not usable(run, "c_ankh")
-    full = in_round(jokers=["j_joker"] * 5)
+    # Full slots are fine: the other jokers are destroyed before the copy.
+    full = in_round(jokers=["j_joker", "j_baron", "j_hack", "j_jolly_joker", "j_greedy_joker"])
     full.add_consumable("c_ankh")
-    assert not usable(full, "c_ankh")
+    assert usable(full, "c_ankh")
+    use(full, "c_ankh")
+    assert len(full.jokers) == 2 and full.jokers[0].key == full.jokers[1].key
 
 
 def test_hex_polychromes_one_and_destroys_rest_except_eternal():

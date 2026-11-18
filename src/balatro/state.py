@@ -327,7 +327,10 @@ class Run:
     def joker_sell_value(self, inst: JokerInstance) -> int:
         from .shop.items import EDITION_SURCHARGE
 
-        cost = self.item_cost(inst.defn.cost + EDITION_SURCHARGE.get(inst.edition, 0))
+        if inst.rental:
+            cost = 1  # rentals are priced at $1, so they sell for $1 (+ extra value)
+        else:
+            cost = self.item_cost(inst.defn.cost + EDITION_SURCHARGE.get(inst.edition, 0))
         base = max(1, cost // 2)
         return base + inst.extra_sell_value + inst.defn.sell_value_bonus(self, inst)
 

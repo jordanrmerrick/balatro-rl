@@ -191,7 +191,8 @@ class Ankh(SpectralDef):
     name = "Ankh"
 
     def can_use(self, run, targets):
-        return super().can_use(run, targets) and bool(run.jokers) and joker_room(run) > 0
+        # Usable with full joker slots: the other jokers are destroyed first.
+        return super().can_use(run, targets) and bool(run.jokers) and run.joker_slots > 1
 
     def use(self, run, targets):
         if not run.jokers:
@@ -212,6 +213,8 @@ class Ankh(SpectralDef):
             debuffed=chosen.debuffed,
             extra_sell_value=chosen.extra_sell_value,
         )
+        if len(run.jokers) >= run.joker_slots and dup.edition is not Edition.NEGATIVE:
+            return  # every other joker was eternal: no room for the copy
         run.jokers.append(dup)
         added = getattr(dup.defn, "added", None)
         if added is not None:

@@ -45,6 +45,8 @@ COPYABLE_RUN_EVENTS: dict[str, frozenset[str]] = {
     "hand_played": frozenset({"j_matador"}),
     "pack_opened": frozenset({"j_hallucination"}),
     "shop_exit": frozenset({"j_perkeo"}),
+    # Mime's end-of-round retrigger (held Gold cards, Blue seals) is copyable.
+    "round_end": frozenset({"j_mime"}),
 }
 
 
@@ -770,7 +772,7 @@ class Matador(JokerDef):
         # RULE-UNSURE: the boss "triggers" when the hand is blocked, contains a
         # debuffed card, or the boss lane sets round.boss_triggered (The Flint,
         # The Arm, The Ox, ...), per the wiki's Matador page.
-        if r.boss_triggered or ctx.blocked or any(c.debuffed for c in ctx.played):
+        if r.boss_triggered or ctx.blocked or any(c.debuffed for c in ctx.scoring):
             run.earn(8)
 
 
@@ -782,16 +784,14 @@ class Satellite(JokerDef):
     cost = 6
     blueprint_compatible = False
 
-    # Unique planet keys used this run. Core only counts uses by kind, so
-    # Satellite records keys itself while owned (see Core requests).
-    FLAG = "satellite_planets_used"
-
-    def consumable_used(self, run, inst, cons):
-        if cons.defn.kind is ConsumableKind.PLANET:
-            run.flags.setdefault(self.FLAG, set()).add(cons.key)
-
+    # $1 per unique Planet card used this run, including before Satellite was
+    # obtained (core records every consumable key used).
     def end_of_round_money(self, run, inst):
-        return len(run.flags.get(self.FLAG, ()))
+        from ...registry import CONSUMABLES
+
+        used = run.flags.get("consumable_keys_used", ())
+        return sum(1 for k in used
+                   if k in CONSUMABLES and CONSUMABLES[k].kind is ConsumableKind.PLANET)
 
 
 @register_joker

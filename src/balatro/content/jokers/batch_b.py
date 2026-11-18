@@ -38,7 +38,8 @@ class DNA(JokerDef):
     def before(self, ctx, inst):
         if ctx.is_first_hand and len(ctx.played) == 1:
             # Copy now, before Hiker / Midas Mask change the original this hand.
-            dup = ctx.played[0].copy()
+            # Dry runs must not consume a global uid (search seeds stay stable).
+            dup = ctx.played[0].copy(new_uid=not ctx.dry_run)
             ctx.defer(lambda run: run.add_cards_to_deck([dup], to_hand=run.round is not None))
 
 
@@ -544,8 +545,7 @@ class Erosion(JokerDef):
     cost = 6
 
     def main(self, ctx, inst):
-        # RULE-UNSURE: core does not record the deck's starting size yet (see Core
-        # requests); read ``starting_deck_size`` if set, else assume 52.
+        # Core records the deck's size at run start (Abandoned Deck: 40).
         start = ctx.run.flags.get("starting_deck_size", 52)
         missing = start - len(ctx.run.deck)
         if missing > 0:

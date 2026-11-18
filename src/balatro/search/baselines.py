@@ -15,7 +15,7 @@ from ..engine import legal_actions
 from ..policy import GreedyRoundPolicy
 from ..rng import RNG
 from ..state import Phase, Run
-from .sim import Scorer, discard_for_keep
+from .sim import Scorer, build_belief, discard_for_keep, hand_sig
 
 __all__ = ["GreedyDiscardPolicy", "GreedyRoundPolicy", "RandomRoundPolicy"]
 
@@ -47,7 +47,8 @@ class GreedyDiscardPolicy:
     def act(self, run: Run) -> A.Action:
         assert run.phase is Phase.ROUND and run.round is not None
         r = run.round
-        hand = r.hand
+        key = f"greedy-discard/{self.seed}/{run.round_num}/{r.hands_left}/{hand_sig(r.hand)}"
+        hand = build_belief(run, key).hand  # face-down cards are unknown
         scorer = Scorer(run, f"greedy-discard/{self.seed}")
         legal = legal_actions(run)
         best, best_s = None, -1

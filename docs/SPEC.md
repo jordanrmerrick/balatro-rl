@@ -46,9 +46,12 @@ Run tests with `uv run pytest`. Run one lane's tests with `uv run pytest tests/t
 3. Base chips and mult from the hand level, then the boss's `modify_base`.
 4. Scoring cards left to right, each repeated `1 + red seal + sum(repetitions_scored)`: chips, enhancement, gold seal, edition, then every joker's `card_scored`.
 5. Held cards left to right, repeated `1 + red seal + sum(repetitions_held)`: steel x1.5, then every joker's `card_held`.
-6. Vouchers `score_main` (Observatory).
-7. Jokers left to right: foil/holo edition, `main`, every joker's `other_joker(other=this one)`, then polychrome.
+6. Jokers left to right: foil/holo edition, `main`, every joker's `other_joker(other=this one)`, then polychrome.
+7. Vouchers `score_main` (Observatory), after the jokers as in the game.
 8. Deck `final_score`, then `total = floor(chips * mult)`, then jokers `after`, then glass cards roll 1 in 4 to shatter.
+   A hand blocked by a boss scores 0 but still runs jokers `after` and the glass rolls.
+
+Debuffed cards score nothing, and `ctx.is_face` is False for them. Dry runs keep each card's debuff and face-down state.
 
 Useful `ctx` members:
 - `hand`, `scoring`, `played`, `held`, `contains(HandType)`, `is_face(card)` (Pareidolia-aware), `is_suit(card, suit)` (Smeared-aware).
@@ -74,6 +77,7 @@ Useful `ctx` members:
 - `run.add_cards_to_deck(cards, to_hand=)`, `run.destroy_cards(cards)`, `run.level_up(hand, n)`, `run.earn(n)`, `run.can_afford(cost)`.
 - `run.flag_set()`, `run.flags[...]` (shared scratch; namespace your keys), `run.has_voucher(key)`, `run.redeem_voucher(key)`.
 - `engine.add_tag(run, key)`, `engine.draw_to_hand(run, n)`.
+- `engine.disable_boss(run)` turns off the current boss mid-round. It calls the boss's `on_disable` hook, shrinks The Wall and Violet Vessel to a normal 2x boss, and clears debuffs.
 - `pools.random_joker_key(run, rarity)`, `pools.random_consumable_key(run, kind)`, `pools.planet_for(hand)`.
 
 Shop contract:
@@ -93,6 +97,8 @@ Known shared flag keys:
 - `blinds_skipped`, `last_cashout`, `hands_played_total`, `unused_discards_total` (set by core).
 - `played_this_ante`: `{"ante": n, "uids": set}` of card uids played this ante, updated after the boss's `on_hand_played` (The Pillar). `jokers_sold_total` (Verdant Leaf); core refreshes card debuffs after a joker is sold mid-round.
 - `HandResult.played` lists every played card in order (The Psychic).
+- `starting_deck_size` (Erosion), `consumable_keys_used`: a set of keys (Satellite), and `bosses_defeated`, which keys the shop voucher (set by core).
+- Rental jokers sell for $1 plus extra value. Selling a consumable adds its `extra_sell_value` and emits `consumable_sold(cons)`.
 
 Base-value attributes that vouchers, decks and stakes change are listed in `Run.__init__`.
 

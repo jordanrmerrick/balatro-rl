@@ -40,6 +40,7 @@ from .sim import (
     card_value,
     discard_for_keep,
     draw_keeps,
+    hand_sig,
     rollout,
     sample_orders,
 )
@@ -55,8 +56,8 @@ def decision_seed(policy_seed: int | str, run: Run) -> str:
     """Seed for a decision's local streams, built only from visible state."""
     r = run.round
     assert r is not None
-    hand = ",".join("x" if c.face_down else str(c.uid) for c in r.hand)
-    return f"{policy_seed}/{run.round_num}/{r.hands_left}/{r.discards_left}/{r.score}/{hand}"
+    return (f"{policy_seed}/{run.round_num}/{r.hands_left}/{r.discards_left}/{r.score}/"
+            f"{hand_sig(r.hand)}")
 
 
 @dataclass

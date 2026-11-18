@@ -30,14 +30,14 @@ from __future__ import annotations
 from ..engine import start_round, step
 from ..rng import RNG
 from ..state import Phase, Run
-from .sim import Scorer, build_belief, canonical, rollout, sample_orders
+from .sim import Scorer, build_belief, canonical, hand_sig, rollout, sample_orders
 
 
 def _visible_key(run: Run, seed: int | str) -> str:
     r = run.round
     if r is None:
         return f"{seed}/select/{run.round_num}/{run.ante}/{run.blind_index}"
-    hand = ",".join("x" if c.face_down else str(c.uid) for c in r.hand)
+    hand = hand_sig(r.hand)
     return f"{seed}/round/{run.round_num}/{r.hands_left}/{r.discards_left}/{r.score}/{hand}"
 
 

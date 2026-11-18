@@ -264,7 +264,7 @@ def test_observatory_x1_5_per_matching_planet():
     assert score("AS AD KS KD", run=run).total == (20 + 42) * 2
 
 
-def test_observatory_needs_the_voucher_and_applies_before_jokers():
+def test_observatory_needs_the_voucher_and_applies_after_jokers():
     run = make_run(["j_joker"])
     run.add_consumable("c_mercury")
     assert score("AS AD", run=run).total == 32 * 6

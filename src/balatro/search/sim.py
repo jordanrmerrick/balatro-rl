@@ -122,6 +122,20 @@ class Belief:
     forced_uid: int | None
 
 
+def card_sig(c: Card) -> str:
+    """A card's visible identity, for seeding: unlike ``uid`` it does not
+    depend on how many cards the process created before."""
+    if c.face_down:
+        return "x"
+    parts = (int(c.rank), c.suit.value, c.enhancement, c.edition, c.seal, c.perma_bonus)
+    return ":".join("" if p is None else (p.value if hasattr(p, "value") else str(p))
+                    for p in parts)
+
+
+def hand_sig(hand: list[Card]) -> str:
+    return ",".join(card_sig(c) for c in hand)
+
+
 def canonical(cards_: list[Card]) -> list[Card]:
     # RULE-UNSURE: the player knows the remaining deck's composition (deck
     # view) but not its order; canonical uid order erases the order.

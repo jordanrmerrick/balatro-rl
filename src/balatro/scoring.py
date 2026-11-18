@@ -99,7 +99,9 @@ class ScoreContext:
         return r is not None and r.hands_left == 0
 
     def is_face(self, card: Card) -> bool:
-        return card.is_face("pareidolia" in self.flag_names)
+        """Face-card test as jokers see it: Pareidolia-aware, and False for
+        debuffed cards (as the game's ``Card:is_face``)."""
+        return not card.debuffed and card.is_face("pareidolia" in self.flag_names)
 
     def is_suit(self, card: Card, suit: Suit) -> bool:
         return card.is_suit(suit, self.flags.smeared)
@@ -213,7 +215,6 @@ def score_hand(
     except that hooks may mutate joker state and cards when not a dry run."""
     if dry_run:
         played, held, jokers = _clone_for_dry_run(run, played, held)
-        # Preserve per-card transient flags
         rng = run.rng.fork("dry")
         levels = dict(run.hand_levels)
     else:
@@ -241,8 +242,11 @@ def score_hand(
     )
 
     if boss_active and not boss.hand_allowed(run, result):
+        # The hand scores 0, but end-of-hand effects still happen in the game:
+        # jokers' ``after`` (Ice Cream, Seltzer) and Glass shatter rolls.
         ctx.blocked = True
         ctx.trace.append((boss.name, "blocked", 0))
+        _finish(ctx, jokers, result)
         return ctx
 
     # 3. before
@@ -306,6 +310,11 @@ def score_hand(
 
     # 10. total + after
     ctx.total = int(math.floor(ctx.chips * ctx.mult))
+    _finish(ctx, jokers, result)
+    return ctx
+
+
+def _finish(ctx: ScoreContext, jokers, result: HandResult) -> None:
     for j in jokers:
         if not j.debuffed:
             j.defn.after(ctx, j)
@@ -313,4 +322,3 @@ def score_hand(
         if card.enhancement is Enhancement.GLASS and not card.debuffed:
             if ctx.chance("glass", 1, 4):
                 ctx.destroy(card)
-    return ctx

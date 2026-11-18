@@ -107,8 +107,7 @@ def list_price(run: Run, item: ShopItem) -> int:
     discount. Rental jokers cost $1."""
     if item.rental:
         return 1
-    # RULE-UNSURE: rounding is core's ``item_cost`` (floor(x * (1 - d) + 0.5)); the
-    # game computes floor((x + 0.5) * (1 - d)), which differs for a few odd prices.
+    # Discount rounding follows the game: floor((x + 0.5) * (1 - d)), min $1.
     return run.item_cost(base_cost(item))
 
 
@@ -281,14 +280,17 @@ VOUCHERS_FLAG = "shop_vouchers"
 def ante_vouchers(run: Run) -> list[str]:
     """The voucher(s) of this ante: rolled at the first shop of each ante and
     kept until bought. Returns the run's live list (buying removes from it)."""
-    if run.flags.get(VOUCHER_ANTE_FLAG) != run.ante:
+    # Keyed on bosses defeated, not the ante number: Hieroglyph/Petroglyph
+    # lower the ante but do not grant a fresh voucher.
+    epoch = run.flags.get("bosses_defeated", 0)
+    if run.flags.get(VOUCHER_ANTE_FLAG) != epoch:
         # RULE-UNSURE: with voucher_slots > 1 each slot rolls a distinct voucher.
         keys: list[str] = []
         for _ in range(run.voucher_slots):
             key = pools.random_voucher_key(run, "voucher", exclude=keys)
             if key is not None:
                 keys.append(key)
-        run.flags[VOUCHER_ANTE_FLAG] = run.ante
+        run.flags[VOUCHER_ANTE_FLAG] = epoch
         run.flags[VOUCHERS_FLAG] = keys
     live = run.flags[VOUCHERS_FLAG]
     live[:] = [k for k in live if k not in run.vouchers]

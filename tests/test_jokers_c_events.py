@@ -164,16 +164,20 @@ def test_satellite_pays_per_unique_planet(monkeypatch):
     for k in ("c_test_p1", "c_test_p2"):
         monkeypatch.setitem(CONSUMABLES, k, _TestPlanet(k))
     monkeypatch.setitem(CONSUMABLES, "c_test_tarot", _TestTarot())
-    run = make_run(["j_satellite"])
+    run = make_run()
+    # Planets used before Satellite is obtained count too (whole run).
     for k in ("c_test_p1", "c_test_p1", "c_test_p2", "c_test_tarot"):
-        run.emit("consumable_used", cons=ConsumableInstance(k))
+        run.add_consumable(k, force=True)
+        step(run, A.UseConsumable(0))
+    run.add_joker("j_satellite")
     assert run.jokers[0].defn.end_of_round_money(run, run.jokers[0]) == 2
 
 
 def test_satellite_through_cashout(monkeypatch):
     monkeypatch.setitem(CONSUMABLES, "c_test_p1", _TestPlanet("c_test_p1"))
     run = make_run(["j_satellite"])
-    run.emit("consumable_used", cons=ConsumableInstance("c_test_p1"))
+    run.add_consumable("c_test_p1")
+    step(run, A.UseConsumable(0))
     step(run, A.SelectBlind())
     run.round.target = 1
     step(run, A.PlayHand((0,)))

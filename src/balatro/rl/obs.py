@@ -369,7 +369,13 @@ def scalar_vector(run: Run, clear_prob: float | None) -> np.ndarray:
 def encode(run: Run, vocab: Vocab,
            clear_prob_fn: Callable[[Run], float] | None = None) -> dict[str, np.ndarray]:
     obs = empty_observation()
-    clear_prob = float(clear_prob_fn(run)) if clear_prob_fn is not None else None
+    # The estimate is only defined for an upcoming or current blind.
+    clear_prob = None
+    if clear_prob_fn is not None and (
+        run.phase is Phase.ROUND
+        or (run.phase is Phase.BLIND_SELECT and run.current_blind is not None)
+    ):
+        clear_prob = float(clear_prob_fn(run))
     obs["scalars"][:] = scalar_vector(run, clear_prob)
     obs["deck"][:] = deck_summary(run)
     obs["hand_levels"][:] = hand_level_vector(run)
