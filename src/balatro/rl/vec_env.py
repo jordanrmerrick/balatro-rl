@@ -72,16 +72,16 @@ class SyncVecEnv:
         pass
 
 
-def _worker(remote, parent_remote, env_fn) -> None:
+def _worker(remote, parent_remote, env_fns) -> None:
     parent_remote.close()
-    runner = _EnvRunner(env_fn())
+    runners = [_EnvRunner(fn()) for fn in env_fns]
     try:
         while True:
             cmd, data = remote.recv()
             if cmd == "reset":
-                remote.send(runner.reset(data))
+                remote.send([r.reset(s) for r, s in zip(runners, data)])
             elif cmd == "step":
-                remote.send(runner.step(data))
+                remote.send([r.step(a) for r, a in zip(runners, data)])
             elif cmd == "close":
                 break
     except (KeyboardInterrupt, EOFError):
@@ -90,34 +90,59 @@ def _worker(remote, parent_remote, env_fn) -> None:
         remote.close()
 
 
-class SubprocVecEnv:
-    """One env per process. ``env_fns`` must be picklable (use
-    ``functools.partial(make_env, ...)``). Uses the ``spawn`` start method so
-    it is safe next to torch/MPS in the parent."""
+def _split(n: int, k: int) -> list[range]:
+    """Split env indices 0..n-1 into k contiguous, near-equal groups."""
+    k = max(1, min(k, n))
+    base, extra = divmod(n, k)
+    out, start = [], 0
+    for i in range(k):
+        size = base + (1 if i < extra else 0)
+        out.append(range(start, start + size))
+        start += size
+    return out
 
-    def __init__(self, env_fns: list[EnvFn], start_method: str = "spawn"):
+
+class SubprocVecEnv:
+    """Envs in worker processes, ``num_workers`` processes with several envs
+    each (default: one env per process).
+
+    Several envs per worker matters here: a macro step that starts a blind
+    plays a whole round (~15 ms, p95 ~35 ms) while shop steps take ~0.1 ms, and
+    every vector step waits for the slowest worker. A worker that steps several
+    envs back to back averages that out, so throughput keeps growing with the
+    env count instead of flattening at the slowest single step.
+
+    ``env_fns`` must be picklable (use ``functools.partial(make_env, ...)``).
+    Uses the ``spawn`` start method so it is safe next to torch/MPS in the
+    parent. Results are identical to ``SyncVecEnv`` for any ``num_workers``."""
+
+    def __init__(self, env_fns: list[EnvFn], start_method: str = "spawn",
+                 num_workers: int | None = None):
         ctx = mp.get_context(start_method)
         self.num_envs = len(env_fns)
-        self.remotes, work_remotes = zip(*[ctx.Pipe() for _ in env_fns])
+        self.groups = _split(self.num_envs, num_workers or self.num_envs)
+        self.num_workers = len(self.groups)
+        self.remotes, work_remotes = zip(*[ctx.Pipe() for _ in self.groups])
         self.procs = []
-        for work, remote, fn in zip(work_remotes, self.remotes, env_fns):
-            p = ctx.Process(target=_worker, args=(work, remote, fn), daemon=True)
+        for work, remote, g in zip(work_remotes, self.remotes, self.groups):
+            fns = [env_fns[i] for i in g]
+            p = ctx.Process(target=_worker, args=(work, remote, fns), daemon=True)
             p.start()
             work.close()
             self.procs.append(p)
         self.closed = False
 
     def reset(self, seed: int = 0):
-        for i, r in enumerate(self.remotes):
-            r.send(("reset", seed + i))
-        res = [r.recv() for r in self.remotes]
+        for r, g in zip(self.remotes, self.groups):
+            r.send(("reset", [seed + i for i in g]))
+        res = [x for r in self.remotes for x in r.recv()]
         return _stack([o for o, _ in res]), np.stack([m for _, m in res])
 
     def step(self, actions):
-        for r, a in zip(self.remotes, actions):
-            r.send(("step", int(a)))
-        return SyncVecEnv._collect([r.recv() for r in self.remotes])
-
+        acts = [int(a) for a in actions]
+        for r, g in zip(self.remotes, self.groups):
+            r.send(("step", [acts[i] for i in g]))
+        return SyncVecEnv._collect([x for r in self.remotes for x in r.recv()])
     def close(self) -> None:
         if self.closed:
             return

@@ -60,14 +60,18 @@ def test_ppo_is_deterministic_on_cpu(tmp_path):
         assert a["last"][k] == b["last"][k] or (np.isnan(a["last"][k]) and np.isnan(b["last"][k]))
 
 
-def test_subproc_vec_env_matches_sync():
-    fns = [partial(make_env, max_episode_steps=30) for _ in range(2)]
-    sync, sub = SyncVecEnv(fns), SubprocVecEnv(fns)
+import pytest
+
+
+@pytest.mark.parametrize("n_envs,workers", [(2, None), (5, 2)])
+def test_subproc_vec_env_matches_sync(n_envs, workers):
+    fns = [partial(make_env, max_episode_steps=30) for _ in range(n_envs)]
+    sync, sub = SyncVecEnv(fns), SubprocVecEnv(fns, num_workers=workers)
     try:
         o1, m1 = sync.reset(seed=11)
         o2, m2 = sub.reset(seed=11)
         assert np.array_equal(m1, m2) and all(np.array_equal(o1[k], o2[k]) for k in o1)
-        assert m1.shape == (2, ACTION_DIM) and o1["joker_ids"].shape == (2, 10)
+        assert m1.shape == (n_envs, ACTION_DIM) and o1["joker_ids"].shape == (n_envs, 10)
         rng = np.random.default_rng(0)
         done_seen = False
         for _ in range(25):

@@ -32,6 +32,9 @@ class PPOConfig:
     device: str = "auto"  # "auto" -> mps if available else cpu
     num_envs: int = 8
     vec_env: str = "subproc"  # "subproc" | "sync"
+    # Worker processes for "subproc" (None: one per env). Use fewer workers
+    # than envs to pack several envs per process (much higher throughput).
+    num_workers: int | None = None
     num_steps: int = 128  # rollout length per env
     total_timesteps: int = 1_000_000
     learning_rate: float = 2.5e-4
@@ -84,7 +87,7 @@ def obs_to_tensors(obs: dict[str, np.ndarray], device: torch.device) -> dict[str
 def make_vec_env(cfg: PPOConfig):
     fns = [cfg.env.build for _ in range(cfg.num_envs)]
     if cfg.vec_env == "subproc":
-        return SubprocVecEnv(fns)
+        return SubprocVecEnv(fns, num_workers=cfg.num_workers)
     if cfg.vec_env == "sync":
         return SyncVecEnv(fns)
     raise ValueError(f"unknown vec_env {cfg.vec_env!r}")

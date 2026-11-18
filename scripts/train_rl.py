@@ -39,6 +39,9 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto", help="auto (mps if available, else cpu), cpu, mps")
     p.add_argument("--num-envs", type=int, default=8)
+    p.add_argument("--num-workers", type=int, default=None,
+                   help="worker processes for subproc envs (default: one per env); "
+                        "fewer workers than envs packs several envs per process")
     p.add_argument("--vec-env", choices=("subproc", "sync"), default="subproc")
     p.add_argument("--num-steps", type=int, default=128)
     p.add_argument("--total-timesteps", type=int, default=1_000_000)
@@ -67,7 +70,7 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                   game_over_reward=a.game_over_reward)
     cfg = PPOConfig(
         run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device, num_envs=a.num_envs,
-        vec_env=a.vec_env, num_steps=a.num_steps, total_timesteps=a.total_timesteps,
+        num_workers=a.num_workers, vec_env=a.vec_env, num_steps=a.num_steps, total_timesteps=a.total_timesteps,
         learning_rate=a.lr, ent_coef=a.ent_coef, gamma=a.gamma,
         num_minibatches=a.num_minibatches, update_epochs=a.update_epochs,
         checkpoint_every=a.checkpoint_every, d_model=a.d_model, n_layers=a.n_layers,
