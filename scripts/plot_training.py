@@ -66,12 +66,14 @@ def _num(v: str | None) -> float | None:
 
 def load_run(name: str, runs_dir: Path) -> dict:
     d = runs_dir / name
-    with open(d / "log.csv") as f:
-        rows = list(csv.DictReader(f))
+    rows: list[dict] = []
+    if (d / "log.csv").exists():  # a run that just started may not have one yet
+        with open(d / "log.csv") as f:
+            rows = list(csv.DictReader(f))
     cfg = {}
     if (d / "config.json").exists():
         cfg = json.loads((d / "config.json").read_text())
-    return {"name": name, "rows": rows, "config": cfg, "mtime": (d / "log.csv").stat().st_mtime}
+    return {"name": name, "rows": rows, "config": cfg}
 
 
 def series(rows: list[dict], key: str, weight_key: str | None = None):
@@ -410,10 +412,13 @@ def main() -> None:
     out = a.out or (a.runs_dir / a.runs[0] / "progress.html" if len(a.runs) == 1
                     else a.runs_dir / "compare.html")
     while True:
-        p = build(a.runs, a.runs_dir, out, a.refresh)
         if not a.watch:
-            print(p)
+            print(build(a.runs, a.runs_dir, out, a.refresh))
             return
+        try:
+            build(a.runs, a.runs_dir, out, a.refresh)
+        except Exception as e:  # keep watching through a half-written CSV row
+            print(f"plot_training: {e}", flush=True)
         time.sleep(a.watch)
 
 
