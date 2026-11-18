@@ -78,10 +78,23 @@ def _indexed(group: str, i: int) -> int | None:
     return OFFSETS[group] + i if 0 <= i < n else None
 
 
+def _subset_index(cards: tuple[int, ...]) -> int | None:
+    k = SUBSET_INDEX.get(cards)  # the engine lists cards in ascending order
+    return k if k is not None else SUBSET_INDEX.get(tuple(sorted(cards)))
+
+
 def slot_of(action: A.Action) -> int | None:
     """The slot an engine action maps to, or None if it has no slot (e.g. a
-    shop index beyond the padding, a non-adjacent joker move, round actions)."""
+    shop index beyond the padding, a non-adjacent joker move, a card at hand
+    position 10+)."""
     match action:
+        # Card actions first: they are most of the legal actions in a round.
+        case A.PlayHand(cards=c):
+            k = _subset_index(c)
+            return None if k is None else OFFSETS["play_subset"] + k
+        case A.Discard(cards=c):
+            k = _subset_index(c)
+            return None if k is None else OFFSETS["discard_subset"] + k
         case A.SelectBlind():
             return OFFSETS["select_blind"]
         case A.SkipBlind():
@@ -112,12 +125,6 @@ def slot_of(action: A.Action) -> int | None:
             return _indexed("sell_consumable", i)
         case A.UseConsumable(index=i):
             return _indexed("use_consumable", i)
-        case A.PlayHand(cards=c):
-            k = SUBSET_INDEX.get(tuple(sorted(c)))
-            return None if k is None else OFFSETS["play_subset"] + k
-        case A.Discard(cards=c):
-            k = SUBSET_INDEX.get(tuple(sorted(c)))
-            return None if k is None else OFFSETS["discard_subset"] + k
     return None
 
 
