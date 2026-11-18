@@ -159,6 +159,7 @@ class TheWheel(_Boss):
     min_ante = 2
 
     def draws_face_down(self, run, card):
+        # RULE-UNSURE: Oops! All 6s applies to the 1 in 7.
         return run.chance("bl_wheel", 1, 7)
 
 
@@ -336,6 +337,8 @@ class ThePillar(_Boss):
     debuff_triggers = True
 
     def debuffs_card(self, run, card):
+        # RULE-UNSURE: changing a card's enhancement does not clear the debuff
+        # here (the wiki says it does in the game).
         pta = run.flags.get("played_this_ante")
         return bool(pta and pta["ante"] == run.ante and card.uid in pta["uids"])
 
@@ -407,8 +410,9 @@ class AmberAcorn(_Showdown):
     name = "Amber Acorn"
 
     def on_blind_start(self, run):
-        # Jokers are also flipped face down in the game; the simulator only
-        # records that for observers.
+        # RULE-UNSURE: jokers are also flipped face down in the game; the
+        # simulator only records that for observers. With Chicot the game still
+        # shuffles; here a disabled boss does nothing.
         run.rng.shuffle("bl_amber_acorn", run.jokers)
         run.round.state["jokers_face_down"] = True
 

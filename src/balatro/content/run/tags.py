@@ -23,6 +23,8 @@ TAG_ITEMS = "run_mods_tag_items"
 class _Tag(TagDef):
     def on_acquire(self, run, tag):
         if self.key != DOUBLE:
+            # RULE-UNSURE: each held Double Tag makes one copy; copies are not
+            # copied again.
             doubles = [t for t in run.tags if t.key == DOUBLE and t is not tag]
             if doubles:
                 from ...engine import add_tag
@@ -62,6 +64,8 @@ class _JokerTag(_Tag):
         key = pools.random_joker_key(run, self.rarity, self.key)
         if key is None:
             return False
+        # RULE-UNSURE: no stickers on tag jokers (the shop lane may add them).
+        # Edition tags apply in acquisition order, not always after this tag.
         item = ShopItem(kind="joker", key=key, cost=0)
         if slot is None:
             shop.cards.append(item)
