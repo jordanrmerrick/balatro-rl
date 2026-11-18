@@ -10,6 +10,12 @@ Policy head: global action slots (select/skip blind, reroll, leave shop, ...)
 are read from the CLS output; entity action slots are read from the matching
 entity token (e.g. ``buy_card[i]`` from shop-card token ``i``), so the logits
 come out in :data:`balatro.rl.layout.SLOT_GROUPS` order. Value head: MLP on CLS.
+
+Card play (``play_subset`` / ``discard_subset``): each hand-card token gets one
+score per kind, and a subset's logit is the sum of its cards' scores plus a
+learned bias per (kind, subset size) and a CLS-conditioned bias per kind. Card
+tokens are contextual (they attend to each other, jokers, the round state), so
+the sum can still express "these cards make a flush together".
 """
 
 from __future__ import annotations
@@ -31,7 +37,8 @@ ENTITY_HEADS: dict[str, tuple[str, ...]] = {
     "consumable": ("sell_consumable", "use_consumable"),
 }
 _GROUP_SOURCE = {g: (etype, k) for etype, gs in ENTITY_HEADS.items() for k, g in enumerate(gs)}
-assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) == {g for g, _ in L.SLOT_GROUPS}
+assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) | set(L.CARD_GROUPS) == {
+    g for g, _ in L.SLOT_GROUPS}
 
 MASK_VALUE = -1e8
 
@@ -63,8 +70,16 @@ class BalatroPolicy(nn.Module):
             {etype: nn.Linear(d_model, len(gs)) for etype, gs in ENTITY_HEADS.items()})
         self.value_head = nn.Sequential(nn.Linear(d_model, d_model), nn.GELU(),
                                         nn.Linear(d_model, 1))
+        # Card-play head (see module docstring).
+        self.card_head = nn.Linear(d_model, len(L.CARD_GROUPS))
+        self.card_cls_bias = nn.Linear(d_model, len(L.CARD_GROUPS))
+        self.subset_size_bias = nn.Parameter(torch.zeros(len(L.CARD_GROUPS), L.MAX_SELECT))
+        member = torch.as_tensor(L.subset_membership())
+        self.register_buffer("subset_member", member, persistent=False)
+        self.register_buffer("subset_size", member.sum(1).long() - 1, persistent=False)
         nn.init.normal_(self.cls, std=0.02)
-        for head in [self.global_head, *self.entity_heads.values()]:
+        for head in [self.global_head, *self.entity_heads.values(), self.card_head,
+                     self.card_cls_bias]:
             nn.init.normal_(head.weight, std=0.01)
             nn.init.zeros_(head.bias)
 
@@ -101,9 +116,16 @@ class BalatroPolicy(nn.Module):
         cls, ent = self.encode(obs)
         global_logits = self.global_head(cls)
         head_out = {etype: self.entity_heads[etype](ent[etype]) for etype in ENTITY_HEADS}
+        card_scores = self.card_head(ent["hand_card"])  # [B, MAX_HAND, kinds]
+        card_bias = self.card_cls_bias(cls)  # [B, kinds]
         parts = []
         for group, n in L.SLOT_GROUPS:
-            if group in L.GLOBAL_GROUPS:
+            if group in L.CARD_GROUPS:
+                k = L.CARD_GROUPS.index(group)
+                subset = card_scores[..., k] @ self.subset_member.T  # [B, n_subsets]
+                parts.append(subset + self.subset_size_bias[k][self.subset_size]
+                             + card_bias[:, k:k + 1])
+            elif group in L.GLOBAL_GROUPS:
                 k = L.GLOBAL_GROUPS.index(group)
                 parts.append(global_logits[:, k:k + 1])
             else:

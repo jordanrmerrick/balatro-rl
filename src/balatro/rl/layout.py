@@ -11,6 +11,7 @@ picks one of them with a target chooser (see :func:`default_target_chooser`).
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
 
 import numpy as np
@@ -24,6 +25,16 @@ MAX_SHOP_CARDS = 6
 MAX_SHOP_VOUCHERS = 3
 MAX_SHOP_PACKS = 4
 MAX_PACK_CHOICES = 6
+# Card play: hand positions 0..MAX_HAND-1 are addressable. Cards beyond that
+# (hand sizes over 10 are rare) cannot be selected by the agent.
+MAX_HAND = 10
+MAX_SELECT = 5
+# Every subset of hand positions of size 1..5, in a fixed order (sizes
+# ascending, then lexicographic). Subset k is slot ``play_subset[k]`` /
+# ``discard_subset[k]``; its cards are played in ascending position order.
+SUBSETS: tuple[tuple[int, ...], ...] = tuple(
+    c for k in range(1, MAX_SELECT + 1) for c in itertools.combinations(range(MAX_HAND), k))
+SUBSET_INDEX: dict[tuple[int, ...], int] = {s: i for i, s in enumerate(SUBSETS)}
 
 # (group name, slot count). Global groups are single slots predicted from the
 # CLS token; the rest are predicted from the matching entity tokens.
@@ -43,7 +54,12 @@ SLOT_GROUPS: tuple[tuple[str, int], ...] = (
     ("move_joker_right", MAX_JOKERS - 1),
     ("sell_consumable", MAX_CONSUMABLES),
     ("use_consumable", MAX_CONSUMABLES),
+    # Card play (Phase.ROUND, when the agent plays rounds itself). Kept last so
+    # the strategic slot indices above stay stable.
+    ("play_subset", len(SUBSETS)),
+    ("discard_subset", len(SUBSETS)),
 )
+CARD_GROUPS = ("play_subset", "discard_subset")
 GLOBAL_GROUPS = ("select_blind", "skip_blind", "reroll_boss", "reroll", "leave_shop", "skip_pack")
 
 OFFSETS: dict[str, int] = {}
@@ -96,7 +112,21 @@ def slot_of(action: A.Action) -> int | None:
             return _indexed("sell_consumable", i)
         case A.UseConsumable(index=i):
             return _indexed("use_consumable", i)
+        case A.PlayHand(cards=c):
+            k = SUBSET_INDEX.get(tuple(sorted(c)))
+            return None if k is None else OFFSETS["play_subset"] + k
+        case A.Discard(cards=c):
+            k = SUBSET_INDEX.get(tuple(sorted(c)))
+            return None if k is None else OFFSETS["discard_subset"] + k
     return None
+
+
+def subset_membership() -> np.ndarray:
+    """[len(SUBSETS), MAX_HAND] 0/1 matrix: which hand positions each subset uses."""
+    m = np.zeros((len(SUBSETS), MAX_HAND), dtype=np.float32)
+    for i, s in enumerate(SUBSETS):
+        m[i, list(s)] = 1.0
+    return m
 
 
 def slot_name(slot: int) -> str:

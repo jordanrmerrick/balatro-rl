@@ -26,6 +26,7 @@ from ..registry import BOSSES, CONSUMABLES, JOKERS, TAGS, VOUCHERS, ConsumableKi
 from ..state import BlindInfo, JokerInstance, Phase, Run, ShopItem
 from .layout import (
     MAX_CONSUMABLES,
+    MAX_HAND,
     MAX_JOKERS,
     MAX_PACK_CHOICES,
     MAX_SHOP_CARDS,
@@ -238,7 +239,29 @@ def blind_features(run: Run, i: int, b: BlindInfo) -> list[float]:
     )
 
 
+HAND_CARD_FEATS = CARD_FEATS + len(EDITIONS) + 6
+
+
+def hand_card_features(run: Run, card: Card) -> list[float]:
+    """A card in hand. Face-down cards show only that they are face down (their
+    identity is hidden from the agent)."""
+    r = run.round
+    forced = float(r is not None and r.forced_card_uid == card.uid)
+    if card.face_down:
+        return [0.0] * (CARD_FEATS + len(EDITIONS)) + [0.0, 1.0, forced, 0.0, 0.0, 0.0]
+    return (
+        card_features(card)
+        + _onehot(card.edition, EDITIONS)
+        + [float(card.debuffed), 0.0, forced, card.base_chips() / 20.0,
+           float(card.is_stone), float(card.is_wild)]
+    )
+
+
 DECK_DIM = 52 + len(Enhancement) + len(Edition) + len(Seal) + 1
+ROUND_NAMES = ("in_round", "target_symlog", "score_symlog", "progress", "need_symlog",
+               "hands_left", "discards_left", "hands_played", "discards_used", "hand_count",
+               "hand_size_limit", "draw_pile_size", "boss_active", "boss_triggered")
+ROUND_DIM = len(ROUND_NAMES)
 HAND_LEVEL_DIM = 2 * len(HAND_ORDER)
 
 SCALAR_NAMES = tuple(
@@ -262,9 +285,15 @@ ENTITY_TYPES: dict[str, tuple[int, int]] = {
     "owned_voucher": (MAX_OWNED_VOUCHERS, 1),
     "tag": (MAX_TAGS, 1),
     "blind": (N_BLINDS, BLIND_FEATS),
+    # Cards in hand, in hand order (position i is hand index i). Filled only in
+    # Phase.ROUND; empty otherwise.
+    "hand_card": (MAX_HAND, HAND_CARD_FEATS),
 }
+# ``draw_pile``: composition (not order) of the cards the agent has not seen
+# this round: the draw pile plus face-down hand cards. Same layout as ``deck``.
 GLOBAL_VECTORS: dict[str, int] = {"scalars": N_SCALARS, "deck": DECK_DIM,
-                                  "hand_levels": HAND_LEVEL_DIM}
+                                  "hand_levels": HAND_LEVEL_DIM, "round": ROUND_DIM,
+                                  "draw_pile": DECK_DIM}
 
 
 def observation_shapes() -> dict[str, tuple[tuple[int, ...], type]]:
@@ -304,11 +333,13 @@ def _fill(obs: dict[str, np.ndarray], name: str, rows: list[tuple[int, list[floa
         obs[f"{name}_mask"][i] = 1
 
 
-def deck_summary(run: Run) -> np.ndarray:
+def deck_summary(run: Run, cards: list[Card] | None = None) -> np.ndarray:
+    """Composition of ``cards`` (default: the whole deck)."""
+    cards = run.deck if cards is None else cards
     v = np.zeros(DECK_DIM, dtype=np.float32)
     enh, eds, seals = list(Enhancement), list(Edition), list(Seal)
     base = 52
-    for c in run.deck:
+    for c in cards:
         if not c.is_stone:
             v[RANKS.index(c.rank) * 4 + SUITS.index(c.suit)] += 0.5
         if c.enhancement is not None:
@@ -317,7 +348,23 @@ def deck_summary(run: Run) -> np.ndarray:
             v[base + len(enh) + eds.index(c.edition)] += 0.1
         if c.seal is not None:
             v[base + len(enh) + len(eds) + seals.index(c.seal)] += 0.1
-    v[-1] = len(run.deck) / 52.0
+    v[-1] = len(cards) / 52.0
+    return v
+
+
+def round_vector(run: Run) -> np.ndarray:
+    r = run.round
+    v = np.zeros(ROUND_DIM, dtype=np.float32)
+    if r is None or run.phase is not Phase.ROUND:
+        return v
+    limit = run.hand_size + r.state.get("hand_size_mod", 0)
+    v[:] = [
+        1.0, symlog(r.target) / 10.0, symlog(r.score) / 10.0,
+        min(r.score / max(r.target, 1), 2.0), symlog(max(r.target - r.score, 0)) / 10.0,
+        r.hands_left / 5.0, r.discards_left / 5.0, r.hands_played / 5.0,
+        r.discards_used / 5.0, len(r.hand) / 10.0, limit / 10.0, len(r.draw_pile) / 52.0,
+        float(r.boss_active), float(r.boss_triggered),
+    ]
     return v
 
 
@@ -398,4 +445,10 @@ def encode(run: Run, vocab: Vocab,
         tok = vocab.id(b.boss_key) if b.kind == "boss" else vocab.id(b.tag_key)
         blinds.append((tok, blind_features(run, i, b)))
     _fill(obs, "blind", blinds)
+    r = run.round
+    if r is not None and run.phase is Phase.ROUND:
+        _fill(obs, "hand_card", [(CARD_ID, hand_card_features(run, c)) for c in r.hand])
+        unseen = list(r.draw_pile) + [c for c in r.hand if c.face_down]
+        obs["draw_pile"][:] = deck_summary(run, unseen)
+    obs["round"][:] = round_vector(run)
     return obs
