@@ -66,7 +66,8 @@ def _num(v: str | None) -> float | None:
 
 def load_run(name: str, runs_dir: Path) -> dict:
     d = runs_dir / name
-    rows = list(csv.DictReader(open(d / "log.csv")))
+    with open(d / "log.csv") as f:
+        rows = list(csv.DictReader(f))
     cfg = {}
     if (d / "config.json").exists():
         cfg = json.loads((d / "config.json").read_text())
@@ -254,7 +255,7 @@ def summary_cards(run: dict) -> str:
     sps = _num(last.get("env_steps_per_s")) or 0
     eta = (total - step) / sps if total and sps else None
     cards = [
-        ("Progress", f"{step:,.0f}" + (f" / {total:,.0f}" if total else ""),
+        ("Progress", (f"{step:,.0f}" + (f" / {total:,.0f}" if total else "")),
          f"{100 * step / total:.0f}% · update {last.get('update')}" if total else ""),
         ("Blinds cleared", f"{blinds[-1][1]:.2f}" if blinds else "–",
          f"best {max(y for _, y in blinds):.2f} (smoothed)" if blinds else ""),
@@ -262,7 +263,7 @@ def summary_cards(run: dict) -> str:
          f"best {max(y for _, y in ante):.2f} (smoothed)" if ante else ""),
         ("Runs won", f"{won_eps:.0f}", f"of {eps:.0f} episodes"),
         ("Elapsed", f"{elapsed / 60:.0f} min",
-         f"{sps:.0f} steps/s" + (f" · ~{eta / 60:.0f} min left" if eta else "")),
+         (f"{sps:.0f} steps/s" + (f" · ~{eta / 60:.0f} min left" if eta else ""))),
     ]
     return "".join(
         f'<div class="card"><div class="k">{html.escape(k)}</div><div class="v">{html.escape(v)}'
@@ -277,12 +278,12 @@ def config_line(run: dict) -> str:
         f"deck <b>{html.escape(str(env.get('deck', '?')))}</b>",
         f"stake <b>{env.get('stake', '?')}</b>",
         f"envs <b>{c.get('num_envs', '?')}</b>",
-        f"model <b>{c.get('params', 0) / 1e3:.0f}k params</b> "
-        f"(d={c.get('d_model')}, {c.get('n_layers')} layers)",
+        (f"model <b>{c.get('params', 0) / 1e3:.0f}k params</b> "
+         f"(d={c.get('d_model')}, {c.get('n_layers')} layers)"),
         f"device <b>{html.escape(str(c.get('device_resolved', c.get('device', '?'))))}</b>",
         f"lr <b>{c.get('learning_rate')}</b>",
-        f"reward blind/win/loss <b>{env.get('blind_cleared_reward')}/{env.get('win_reward')}/"
-        f"{env.get('game_over_reward')}</b>",
+        (f"reward blind/win/loss <b>{env.get('blind_cleared_reward')}/{env.get('win_reward')}/"
+         f"{env.get('game_over_reward')}</b>"),
     ]
     return " · ".join(bits)
 
@@ -350,9 +351,9 @@ def render(runs: list[dict], refresh: int) -> str:
     colored = [(r, COLORS[i % len(COLORS)]) for i, r in enumerate(runs)]
     title = "Balatro RL training: " + ", ".join(r["name"] for r in runs)
     body = [f"<h1>{html.escape(title)}</h1>",
-            f'<div class="meta">Updated {datetime.now():%Y-%m-%d %H:%M:%S} · '
-            f"page reloads every {refresh}s · thin lines are per-update values, thick lines "
-            f"are episode-weighted moving averages</div>"]
+            (f'<div class="meta">Updated {datetime.now():%Y-%m-%d %H:%M:%S} · '
+             f"page reloads every {refresh}s · thin lines are per-update values, thick lines "
+             f"are episode-weighted moving averages</div>")]
     for r, color in colored:
         if multi:
             body.append(f'<h2 style="color:{color}">{html.escape(r["name"])}</h2>')
