@@ -4,7 +4,7 @@
 
 Done: 4/4 components. Those are the baselines (3 policies), `SearchRoundPolicy`, `estimate_clear_probability` and the evaluation CLI.
 
-Tests: 49 in `tests/test_search_*.py`. The whole suite has 71 tests and all pass.
+Tests: 36 in `tests/test_search_*.py`. The whole suite has 71 tests and all pass.
 
 ## Files changed
 
@@ -54,7 +54,7 @@ Tests: 49 in `tests/test_search_*.py`. The whole suite has 71 tests and all pass
 ## Test command and result
 
 ```
-uv run pytest tests/test_search_*.py   # 49 passed in ~7 s
+uv run pytest tests/test_search_*.py   # 36 passed in ~8 s
 uv run pytest                          # 71 passed in ~7.5 s
 uv run ruff check src/balatro/search tests/test_search_*.py   # clean
 ```
