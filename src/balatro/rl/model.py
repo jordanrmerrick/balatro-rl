@@ -1,0 +1,134 @@
+"""Transformer policy/value network over entity tokens.
+
+Tokens: a learned CLS token, one token per global vector (scalars, deck
+summary, hand levels) and one token per entity (jokers, consumables, shop
+items, ...). Each entity token is ``embed(id) + Linear(feats) + type_embed``;
+jokers also get a position embedding (joker order matters for scoring). A
+transformer encoder with key-padding masks mixes the tokens.
+
+Policy head: global action slots (select/skip blind, reroll, leave shop, ...)
+are read from the CLS output; entity action slots are read from the matching
+entity token (e.g. ``buy_card[i]`` from shop-card token ``i``), so the logits
+come out in :data:`balatro.rl.layout.SLOT_GROUPS` order. Value head: MLP on CLS.
+"""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.distributions import Categorical
+
+from . import layout as L
+from .obs import ENTITY_TYPES, GLOBAL_VECTORS
+
+# Entity type -> slot groups predicted from its tokens, in head-output order.
+ENTITY_HEADS: dict[str, tuple[str, ...]] = {
+    "shop_card": ("buy_card", "buy_and_use"),
+    "shop_voucher": ("buy_voucher",),
+    "shop_pack": ("buy_pack",),
+    "pack_choice": ("pick_pack_card",),
+    "joker": ("sell_joker", "move_joker_right"),
+    "consumable": ("sell_consumable", "use_consumable"),
+}
+_GROUP_SOURCE = {g: (etype, k) for etype, gs in ENTITY_HEADS.items() for k, g in enumerate(gs)}
+assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) == {g for g, _ in L.SLOT_GROUPS}
+
+MASK_VALUE = -1e8
+
+
+class BalatroPolicy(nn.Module):
+    def __init__(self, vocab_size: int, d_model: int = 128, n_layers: int = 3, n_heads: int = 4,
+                 ff_dim: int = 512, dropout: float = 0.0):
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.d_model = d_model
+        self.key_embed = nn.Embedding(vocab_size, d_model)
+        self.entity_names = list(ENTITY_TYPES)
+        self.global_names = list(GLOBAL_VECTORS)
+        self.feat_proj = nn.ModuleDict(
+            {name: nn.Linear(f, d_model) for name, (_, f) in ENTITY_TYPES.items()})
+        self.global_proj = nn.ModuleDict({
+            name: nn.Sequential(nn.Linear(dim, d_model), nn.GELU(), nn.Linear(d_model, d_model))
+            for name, dim in GLOBAL_VECTORS.items()})
+        n_types = 1 + len(self.global_names) + len(self.entity_names)
+        self.type_embed = nn.Embedding(n_types, d_model)
+        self.cls = nn.Parameter(torch.zeros(1, 1, d_model))
+        self.joker_pos = nn.Embedding(ENTITY_TYPES["joker"][0], d_model)
+        layer = nn.TransformerEncoderLayer(d_model, n_heads, ff_dim, dropout=dropout,
+                                           batch_first=True, norm_first=True, activation="gelu")
+        self.encoder = nn.TransformerEncoder(layer, n_layers, enable_nested_tensor=False)
+        self.out_norm = nn.LayerNorm(d_model)
+        self.global_head = nn.Linear(d_model, len(L.GLOBAL_GROUPS))
+        self.entity_heads = nn.ModuleDict(
+            {etype: nn.Linear(d_model, len(gs)) for etype, gs in ENTITY_HEADS.items()})
+        self.value_head = nn.Sequential(nn.Linear(d_model, d_model), nn.GELU(),
+                                        nn.Linear(d_model, 1))
+        nn.init.normal_(self.cls, std=0.02)
+        for head in [self.global_head, *self.entity_heads.values()]:
+            nn.init.normal_(head.weight, std=0.01)
+            nn.init.zeros_(head.bias)
+
+    # ------------------------------------------------------------------ encode
+    def encode(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Returns the CLS output [B, d] and per-entity-type outputs [B, n, d]."""
+        b = obs["scalars"].shape[0]
+        dev = obs["scalars"].device
+        tokens = [self.cls.expand(b, 1, -1) + self.type_embed.weight[0]]
+        pads = [torch.zeros(b, 1, dtype=torch.bool, device=dev)]
+        for t, name in enumerate(self.global_names, start=1):
+            tok = self.global_proj[name](obs[name].float()) + self.type_embed.weight[t]
+            tokens.append(tok.unsqueeze(1))
+            pads.append(torch.zeros(b, 1, dtype=torch.bool, device=dev))
+        spans: dict[str, tuple[int, int]] = {}
+        pos = 1 + len(self.global_names)
+        for t, name in enumerate(self.entity_names, start=1 + len(self.global_names)):
+            ids = obs[f"{name}_ids"].long().clamp(0, self.vocab_size - 1)
+            tok = (self.key_embed(ids) + self.feat_proj[name](obs[f"{name}_feats"].float())
+                   + self.type_embed.weight[t])
+            if name == "joker":
+                tok = tok + self.joker_pos.weight.unsqueeze(0)
+            tokens.append(tok)
+            pads.append(obs[f"{name}_mask"] == 0)
+            spans[name] = (pos, pos + tok.shape[1])
+            pos += tok.shape[1]
+        x = torch.cat(tokens, dim=1)
+        pad = torch.cat(pads, dim=1)
+        h = self.out_norm(self.encoder(x, src_key_padding_mask=pad))
+        return h[:, 0], {name: h[:, s:e] for name, (s, e) in spans.items()}
+
+    def forward(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Unmasked logits [B, ACTION_DIM] (in layout order) and values [B]."""
+        cls, ent = self.encode(obs)
+        global_logits = self.global_head(cls)
+        head_out = {etype: self.entity_heads[etype](ent[etype]) for etype in ENTITY_HEADS}
+        parts = []
+        for group, n in L.SLOT_GROUPS:
+            if group in L.GLOBAL_GROUPS:
+                k = L.GLOBAL_GROUPS.index(group)
+                parts.append(global_logits[:, k:k + 1])
+            else:
+                etype, k = _GROUP_SOURCE[group]
+                parts.append(head_out[etype][:, :n, k])
+        logits = torch.cat(parts, dim=1)
+        value = self.value_head(cls).squeeze(-1)
+        return logits, value
+
+    def get_action_and_value(self, obs: dict[str, torch.Tensor], action_mask: torch.Tensor,
+                             action: torch.Tensor | None = None):
+        """Sample (or score) actions from the masked policy.
+
+        Returns ``(action, log_prob, entropy, value)``. Entropy only counts
+        legal actions."""
+        logits, value = self(obs)
+        mask = action_mask.bool()
+        logits = torch.where(mask, logits, torch.full_like(logits, MASK_VALUE))
+        dist = Categorical(logits=logits)
+        if action is None:
+            action = dist.sample()
+        p_log_p = torch.where(mask, dist.probs * dist.logits, torch.zeros_like(logits))
+        entropy = -p_log_p.sum(-1)
+        return action, dist.log_prob(action), entropy, value
+
+
+def count_parameters(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)

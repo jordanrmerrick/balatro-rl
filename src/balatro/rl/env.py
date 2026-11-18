@@ -1,0 +1,247 @@
+"""``BalatroMacroEnv``: a gymnasium env where each step is one strategic decision.
+
+The agent acts in ``BLIND_SELECT``, ``SHOP`` and ``PACK``. Whenever the run
+reaches ``Phase.ROUND`` the env plays the whole round with an injected round
+policy (any object with ``act(run) -> Action``; default
+:class:`balatro.policy.GreedyRoundPolicy`).
+
+Actions are slots of :mod:`balatro.rl.layout`; the mask of legal slots is in
+``info["action_mask"]`` and :meth:`BalatroMacroEnv.action_masks`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from .. import actions as A
+from ..engine import legal_actions, new_run, step
+from ..policy import GreedyRoundPolicy
+from ..registry import load_all_content
+from ..state import Phase, Run
+from . import layout as L
+from .obs import Vocab, encode, observation_space
+
+
+@dataclass
+class RewardConfig:
+    blind_cleared: float = 1.0
+    win: float = 10.0
+    game_over: float = -1.0
+    blind_skipped: float = 0.0
+
+
+class RoundPolicyError(RuntimeError):
+    pass
+
+
+class BalatroMacroEnv(gym.Env):
+    metadata: ClassVar[dict] = {"render_modes": []}
+
+    def __init__(
+        self,
+        round_policy: Any = None,
+        reward: RewardConfig | None = None,
+        *,
+        deck: str = "b_red",
+        stake: int = 1,
+        max_episode_steps: int = 1000,
+        max_round_actions: int = 500,
+        clear_prob_fn: Callable[[Run], float] | None = None,
+        target_chooser: L.TargetChooser | None = None,
+    ):
+        super().__init__()
+        load_all_content()
+        self.round_policy = round_policy if round_policy is not None else GreedyRoundPolicy()
+        self.reward_cfg = reward or RewardConfig()
+        self.deck = deck
+        self.stake = stake
+        self.max_episode_steps = max_episode_steps
+        self.max_round_actions = max_round_actions
+        self.clear_prob_fn = clear_prob_fn
+        self.target_chooser = target_chooser or L.default_target_chooser
+        self.vocab = Vocab.from_registries()
+        self.observation_space = observation_space(self.vocab)
+        self.action_space = spaces.Discrete(L.ACTION_DIM)
+        self.run: Run | None = None
+        self._mask = np.zeros(L.ACTION_DIM, dtype=bool)
+        self._cands: dict[int, list[A.Action]] = {}
+
+    # ------------------------------------------------------------------ gym API
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        super().reset(seed=seed)
+        options = options or {}
+        run_seed = options.get("run_seed")
+        if run_seed is None:
+            run_seed = int(self.np_random.integers(0, 2**31 - 1))
+        self.run = new_run(seed=run_seed, deck=options.get("deck", self.deck),
+                           stake=options.get("stake", self.stake))
+        self.run_seed = run_seed
+        self.steps = 0
+        self.blinds_cleared = 0
+        self.episode_return = 0.0
+        self._truncate = False
+        reward = self._advance()
+        self.episode_return += reward
+        return self._obs(), self._info()
+
+    def step(self, action: int):
+        assert self.run is not None, "call reset() first"
+        a = int(action)
+        if not (0 <= a < L.ACTION_DIM) or not self._mask[a]:
+            raise ValueError(f"action slot {a} ({L.slot_name(a) if 0 <= a < L.ACTION_DIM else '?'})"
+                             f" is masked in phase {self.run.phase}")
+        engine_action = self.engine_action(a)
+        reward = 0.0
+        step(self.run, engine_action, validate=False)
+        if isinstance(engine_action, A.SkipBlind):
+            reward += self.reward_cfg.blind_skipped
+        reward += self._advance()
+        self.steps += 1
+        self.episode_return += reward
+        terminated = self.run.phase in (Phase.WON, Phase.GAME_OVER)
+        truncated = not terminated and (self._truncate or self.steps >= self.max_episode_steps)
+        info = self._info()
+        if terminated or truncated:
+            info["episode"] = {
+                "r": self.episode_return,
+                "l": self.steps,
+                "ante": self.run.ante,
+                "blinds_cleared": self.blinds_cleared,
+                "won": bool(self.run.won),
+            }
+        return self._obs(), float(reward), terminated, truncated, info
+
+    def action_masks(self) -> np.ndarray:
+        return self._mask.copy()
+
+    # ------------------------------------------------------------------ helpers
+    def engine_action(self, slot: int) -> A.Action:
+        """The engine action a legal slot stands for in the current state."""
+        cands = self._cands[slot]
+        if len(cands) == 1:
+            return cands[0]
+        assert self.run is not None
+        return self.target_chooser(self.run, cands)
+
+    def _obs(self) -> dict[str, np.ndarray]:
+        assert self.run is not None
+        return encode(self.run, self.vocab, self.clear_prob_fn)
+
+    def _info(self) -> dict[str, Any]:
+        run = self.run
+        assert run is not None
+        return {
+            "action_mask": self._mask.copy(),
+            "phase": run.phase.value,
+            "ante": run.ante,
+            "money": run.money,
+            "blinds_cleared": self.blinds_cleared,
+        }
+
+    def _terminal_reward(self) -> float:
+        assert self.run is not None
+        if self.run.phase is Phase.WON:
+            return self.reward_cfg.win
+        if self.run.phase is Phase.GAME_OVER:
+            return self.reward_cfg.game_over
+        return 0.0
+
+    def _advance(self) -> float:
+        """Play rounds until the agent has a decision (or the run ends). Returns
+        the reward earned on the way and refreshes the cached mask."""
+        run = self.run
+        assert run is not None
+        reward = 0.0
+        auto_steps = 0
+        while True:
+            if run.phase is Phase.ROUND:
+                reward += self._play_round()
+                continue
+            if run.phase in (Phase.WON, Phase.GAME_OVER):
+                reward += self._terminal_reward()
+                self._mask, self._cands = np.zeros(L.ACTION_DIM, dtype=bool), {}
+                return reward
+            legal = legal_actions(run)
+            self._mask, self._cands = L.build_mask(legal)
+            if self._mask.any():
+                return reward
+            # Only unmapped actions are legal (e.g. indices beyond the padding):
+            # take the first so the run keeps moving.
+            if not legal or auto_steps >= 100:
+                self._truncate = True
+                return reward
+            step(run, legal[0], validate=False)
+            auto_steps += 1
+
+    def _play_round(self) -> float:
+        run = self.run
+        assert run is not None and run.round is not None
+        blind = run.round.blind
+        n = 0
+        while run.phase is Phase.ROUND:
+            if n >= self.max_round_actions:
+                raise RoundPolicyError(
+                    f"round policy took more than {self.max_round_actions} actions")
+            step(run, self.round_policy.act(run))
+            n += 1
+        if blind.state == "defeated":
+            self.blinds_cleared += 1
+            return self.reward_cfg.blind_cleared
+        return 0.0
+
+
+def _import_object(path: str):
+    """Resolve ``"package.module:name"``."""
+    import importlib
+
+    mod, _, name = path.partition(":")
+    if not name:
+        raise ValueError(f"expected 'module:name', got {path!r}")
+    return getattr(importlib.import_module(mod), name)
+
+
+def resolve_round_policy(spec: str):
+    """``"greedy"`` or ``"module:ClassName"`` (instantiated with no args)."""
+    if spec == "greedy":
+        return GreedyRoundPolicy()
+    return _import_object(spec)()
+
+
+@dataclass
+class EnvSpec:
+    """Picklable description of an env, so subprocess workers can build it.
+
+    ``round_policy`` is ``"greedy"`` or ``"module:ClassName"``;
+    ``clear_prob_fn`` is ``None`` or ``"module:function"`` (``(run) -> float``)."""
+
+    round_policy: str = "greedy"
+    deck: str = "b_red"
+    stake: int = 1
+    max_episode_steps: int = 1000
+    clear_prob_fn: str | None = None
+    blind_cleared_reward: float = 1.0
+    win_reward: float = 10.0
+    game_over_reward: float = -1.0
+    blind_skipped_reward: float = 0.0
+
+    def build(self) -> BalatroMacroEnv:
+        return BalatroMacroEnv(
+            round_policy=resolve_round_policy(self.round_policy),
+            reward=RewardConfig(self.blind_cleared_reward, self.win_reward,
+                                self.game_over_reward, self.blind_skipped_reward),
+            deck=self.deck,
+            stake=self.stake,
+            max_episode_steps=self.max_episode_steps,
+            clear_prob_fn=_import_object(self.clear_prob_fn) if self.clear_prob_fn else None,
+        )
+
+
+def make_env(**kwargs) -> BalatroMacroEnv:
+    """Picklable env factory (``functools.partial(make_env, ...)``) for vector envs."""
+    return BalatroMacroEnv(**kwargs)
