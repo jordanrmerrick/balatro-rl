@@ -11,9 +11,11 @@ Examples::
         --d-model 64 --n-layers 2 --ff-dim 256
 
 Outputs go to ``<out-dir>/<name>/``: ``bc_config.json``, ``bc_log.csv``,
-``ckpt_<epoch>.pt``, ``latest.pt``, ``best.pt`` (``ppo.save_checkpoint`` format,
-loadable by ``ppo.load_policy`` / ``--init-checkpoint`` / ``--ref-checkpoint``)
-and ``eval.json`` when ``--eval-seeds`` is set.
+``ckpt_<epoch>.pt``, ``latest.pt``, ``best.pt`` (lowest validation loss) and
+``best_acc.pt`` (highest validation accuracy), all in the ``ppo.save_checkpoint``
+format (loadable by ``ppo.load_policy`` / ``--init-checkpoint`` /
+``--ref-checkpoint``), and ``eval_best.json`` / ``eval_best_acc.json`` when
+``--eval-seeds`` is set.
 """
 
 from __future__ import annotations
@@ -58,7 +60,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--n-heads", type=int, default=4)
     p.add_argument("--ff-dim", type=int, default=512)
     p.add_argument("--eval-seeds", type=int, default=0,
-                   help="after training, evaluate best.pt on this many no-shop seeds (0 = skip)")
+                   help="after training, evaluate best.pt and best_acc.pt on this many "
+                        "no-shop seeds (0 = skip)")
     p.add_argument("--eval-workers", type=int, default=4)
     return p.parse_args(argv)
 
@@ -89,10 +92,11 @@ def main(argv: list[str] | None = None) -> int:
     summary = train_bc(cfg, ds)
     print(json.dumps(summary, indent=2, default=str))
     if a.eval_seeds:
-        ckpt = Path(summary["run_dir"]) / "best.pt"
-        s = evaluate_round_play(ckpt, a.eval_seeds, a.eval_workers)
-        print(format_comparison(s))
-        (Path(summary["run_dir"]) / "eval.json").write_text(json.dumps(s, indent=2))
+        for name in ("best", "best_acc"):
+            s = evaluate_round_play(Path(summary["run_dir"]) / f"{name}.pt", a.eval_seeds,
+                                    a.eval_workers)
+            print(format_comparison(s))
+            (Path(summary["run_dir"]) / f"eval_{name}.json").write_text(json.dumps(s, indent=2))
     return 0
 
 

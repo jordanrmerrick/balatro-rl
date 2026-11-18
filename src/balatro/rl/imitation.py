@@ -277,7 +277,9 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
 
     Writes ``<out_dir>/<run_name>/``: ``bc_config.json``, ``bc_log.csv`` (one
     row before training and one per epoch), ``ckpt_<epoch>.pt`` / ``latest.pt``
-    via ``ppo.save_checkpoint`` and ``best.pt`` (lowest validation loss)."""
+    via ``ppo.save_checkpoint``, ``best.pt`` (lowest validation loss; the
+    calibrated one, for ``--ref-checkpoint``) and ``best_acc.pt`` (highest
+    validation top-1 agreement; usually the stronger greedy player)."""
     import torch
     import torch.nn.functional as F
     from torch import nn
@@ -294,12 +296,10 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
     ppo_cfg = ppo_config_for(cfg)
     model = build_model(ppo_cfg, len(ds.vocab)).to(device)
-    # No weight decay on biases, norms and embeddings.
-    decay = [p for n, p in model.named_parameters() if p.ndim >= 2 and "embed" not in n]
-    no_decay = [p for n, p in model.named_parameters() if not (p.ndim >= 2 and "embed" not in n)]
-    optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": cfg.weight_decay},
-                                   {"params": no_decay, "weight_decay": 0.0}],
-                                  lr=cfg.learning_rate)
+    # One parameter group, in model.parameters() order like PPO's Adam, so the
+    # saved optimizer state is structurally loadable by a PPO resume.
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate,
+                                  weight_decay=cfg.weight_decay)
     train_idx, val_idx = split_by_game(ds, cfg.val_frac, cfg.seed)
     data = _torch_data(ds)
     obs_all, mask_all, target_all = data
@@ -315,6 +315,7 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
     t0 = time.time()
     rows: list[dict[str, Any]] = []
     best_val = float("inf")
+    best_acc = -1.0
     step_i = 0
     stopped_early = False
 
@@ -332,7 +333,7 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
         log_file.flush()
         rows.append(row)
         print(json.dumps(row), flush=True)
-        return v["loss"]
+        return v["loss"], v["acc"]
 
     with open(run_dir / "bc_log.csv", "w", newline="") as log_file:
         writer = csv.DictWriter(log_file, fieldnames=BC_LOG_FIELDS)
@@ -365,17 +366,20 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
                 if time.time() - t0 > cfg.max_minutes * 60:
                     stopped_early = True
                     break
-            val_loss = log_row(epoch, loss_sum / max(n_seen, 1), acc_sum / max(n_seen, 1),
+            val_loss, val_acc = log_row(epoch, loss_sum / max(n_seen, 1), acc_sum / max(n_seen, 1),
                                n_seen, time.time() - t_ep)
             path = save_checkpoint(run_dir, model, optimizer, ppo_cfg, ds.vocab, epoch, step_i)
             if not len(val_idx) or val_loss < best_val:
                 best_val = val_loss
                 shutil.copyfile(path, run_dir / "best.pt")
+            if not len(val_idx) or val_acc > best_acc:
+                best_acc = val_acc
+                shutil.copyfile(path, run_dir / "best_acc.pt")
             if stopped_early:
                 break
     return {"run_dir": str(run_dir), "device": str(device), "params": count_parameters(model),
             "steps": step_i, "elapsed_s": time.time() - t0, "stopped_early": stopped_early,
-            "best_val_loss": best_val, "first": rows[0], "last": rows[-1]}
+            "best_val_loss": best_val, "best_val_acc": best_acc, "first": rows[0], "last": rows[-1]}
 
 
 # ---------------------------------------------------------------- evaluation

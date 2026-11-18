@@ -150,6 +150,11 @@ def test_bc_loss_goes_down_and_logs(trained, dataset):
     assert summary["best_val_loss"] == min(val)
     assert (run_dir / "best.pt").read_bytes() == (
         run_dir / f"ckpt_{best_epoch:06d}.pt").read_bytes()
+    acc = [float(r["val_acc"]) for r in rows[1:]]
+    acc_epoch = 1 + int(np.argmax(acc))
+    assert summary["best_val_acc"] == max(acc)
+    assert (run_dir / "best_acc.pt").read_bytes() == (
+        run_dir / f"ckpt_{acc_epoch:06d}.pt").read_bytes()
     meta = json.loads((Path(summary["run_dir"]) / "bc_config.json").read_text())
     assert meta["train_games"] == 2 and meta["val_games"] == 1
     assert meta["train_states"] + meta["val_states"] == len(dataset)
@@ -158,12 +163,15 @@ def test_bc_loss_goes_down_and_logs(trained, dataset):
 def test_bc_checkpoint_is_ppo_format(trained, dataset):
     cfg, summary = trained
     run_dir = Path(summary["run_dir"])
-    assert {p.name for p in run_dir.glob("*.pt")} >= {"latest.pt", "best.pt", "ckpt_000040.pt"}
+    assert {p.name for p in run_dir.glob("*.pt")} >= {"latest.pt", "best.pt", "best_acc.pt",
+                                                 "ckpt_000040.pt"}
     model, payload = load_policy(run_dir / "latest.pt")
     assert set(payload) == {"model", "optimizer", "config", "vocab", "update", "global_step"}
     assert payload["vocab"] == dataset.vocab and payload["update"] == 40
     assert payload["config"]["d_model"] == 32 and payload["config"]["n_layers"] == 1
     assert payload["global_step"] == summary["steps"]
+    # PPO's optimizer (Adam over model.parameters()) accepts the saved state.
+    torch.optim.Adam(model.parameters(), lr=1e-4, eps=1e-5).load_state_dict(payload["optimizer"])
     # The reloaded model reproduces the logged final validation loss.
     _tr, va = I.split_by_game(dataset, cfg.val_frac, cfg.seed)
     v = I.evaluate_bc(model, I._torch_data(dataset), va, torch.device("cpu"))
@@ -232,8 +240,9 @@ def test_train_bc_script_end_to_end(tmp_path, trace_dir):
             "--d-model", "32", "--n-layers", "1", "--n-heads", "2", "--ff-dim", "64",
             "--eval-seeds", "2", "--eval-workers", "1"]
     assert mod.main(args) == 0 and cache.exists()
-    ev = json.loads((tmp_path / "s" / "eval.json").read_text())
-    assert ev["runs"] == 2
+    for name in ("best", "best_acc"):
+        ev = json.loads((tmp_path / "s" / f"eval_{name}.json").read_text())
+        assert ev["runs"] == 2 and ev["policy"] == f"bc:{tmp_path / 's' / name}.pt"
     # Second call loads the cache instead of rebuilding (no --traces needed).
     assert mod.main([a for a in args if a not in ("--traces", str(trace_dir))]
                     + ["--name", "s2", "--eval-seeds", "0"]) == 0
