@@ -417,7 +417,7 @@ def main() -> None:
             return
         try:
             build(a.runs, a.runs_dir, out, a.refresh)
-        except Exception as e:  # keep watching through a half-written CSV row
+        except (OSError, ValueError, KeyError, ZeroDivisionError) as e:  # half-written CSV row
             print(f"plot_training: {e}", flush=True)
         time.sleep(a.watch)
 
