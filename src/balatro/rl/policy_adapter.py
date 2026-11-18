@@ -38,12 +38,18 @@ CARD_SLOTS = slice(L.OFFSETS["play_subset"], L.OFFSETS["discard_subset"] + len(L
 
 def load_checkpoint_model(path: str | Path, device: str = "cpu"
                           ) -> tuple[BalatroPolicy, Vocab, dict[str, Any]]:
-    """Load a ``ppo.save_checkpoint`` payload (via ``ppo.load_policy``):
-    (model in eval mode, its vocab, the payload)."""
-    from .ppo import load_policy
-
-    model, payload = load_policy(path, device=device)
-    return model.eval(), Vocab(list(payload["vocab"])), payload
+    """Load a ``ppo.save_checkpoint`` payload: (model in eval mode, its vocab,
+    the payload). Like ``ppo.load_policy``, plus the optional pairwise card
+    term (``card_pair_dim``, read from the config or the state dict)."""
+    payload = torch.load(path, map_location=device, weights_only=False)
+    c, state = payload["config"], payload["model"]
+    pair_dim = c.get("card_pair_dim", 0)
+    if "card_pair_proj.weight" in state:
+        pair_dim = state["card_pair_proj.weight"].shape[0] // (2 * len(L.CARD_GROUPS))
+    model = BalatroPolicy(len(payload["vocab"]), d_model=c["d_model"], n_layers=c["n_layers"],
+                          n_heads=c["n_heads"], ff_dim=c["ff_dim"], card_pair_dim=pair_dim)
+    model.load_state_dict(state)
+    return model.to(device).eval(), Vocab(list(payload["vocab"])), payload
 
 
 def _resolve_fn(spec):
