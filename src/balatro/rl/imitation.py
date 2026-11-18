@@ -150,8 +150,15 @@ def save_dataset(ds: BCDataset, path: str | Path, compress: bool = True) -> Path
 
 
 def load_dataset(path: str | Path) -> BCDataset:
+    """Load an ``.npz`` cache. Raises ``ValueError`` when its observation keys,
+    shapes or dtypes differ from the current encoder (rebuild it from traces)."""
     with np.load(path, allow_pickle=False) as z:
         obs = {k[len("obs__"):]: z[k] for k in z.files if k.startswith("obs__")}
+        want = observation_shapes()
+        got = {k: (v.shape[1:], v.dtype) for k, v in obs.items()}
+        if got != {k: (s, np.dtype(dt)) for k, (s, dt) in want.items()}:
+            raise ValueError(f"{path}: cached observations do not match the current encoder; "
+                             "rebuild the cache from the traces")
         mask = np.unpackbits(z["mask"], axis=1, count=L.ACTION_DIM).astype(bool)
         return BCDataset(obs, mask, z["target"], z["game"], [str(t) for t in z["vocab"]],
                          json.loads(str(z["stats"])))

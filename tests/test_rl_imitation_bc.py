@@ -112,6 +112,12 @@ def test_npz_cache_round_trip(tmp_path, dataset):
     assert set(back.obs) == set(dataset.obs)
     for k, v in dataset.obs.items():
         assert back.obs[k].dtype == v.dtype and np.array_equal(back.obs[k], v)
+    # A cache written by an older encoder (different keys/shapes) is refused.
+    stale = I.BCDataset({k: v for k, v in dataset.obs.items() if k != "draw_pile"},
+                        dataset.mask, dataset.target, dataset.game, dataset.vocab)
+    I.save_dataset(stale, tmp_path / "stale.npz")
+    with pytest.raises(ValueError, match="rebuild"):
+        I.load_dataset(tmp_path / "stale.npz")
 
 
 def test_split_by_game_is_disjoint(dataset):
