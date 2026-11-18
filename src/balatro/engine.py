@@ -30,7 +30,7 @@ class IllegalAction(Exception):
 
 def new_run(
     seed: int | str = 0,
-    deck: str = "b_red",
+    deck: str | None = None,
     stake: int = 1,
     *,
     jokers: list[str] | None = None,
@@ -39,9 +39,11 @@ def new_run(
     if load_content:
         load_all_content()
     run = Run(seed)
-    run.deck_key = deck
+    # deck=None is a plain 52-card baseline with no deck effects (used by tests
+    # and simple experiments); pass e.g. "b_red" for a real deck.
+    run.deck_key = deck or ""
     run.stake = stake
-    d = DECKS.get(deck)
+    d = DECKS.get(deck) if deck else None
     if d is not None:
         run.deck = d.build_cards(run)
     else:

@@ -84,6 +84,8 @@ Shop contract:
 - Chaos the Clown adds `run.shop.free_rerolls += 1` in `shop_enter`; the shop spends free rerolls first.
 - The shop checks vouchers with `run.has_voucher(key)` for Telescope, Omen Globe and Magic Trick, and reads the `Run` attributes the vouchers set.
 
+Decks: `new_run(deck=None)` (the default) is a plain 52-card deck with no deck effects. Real decks, including Red Deck, are only used when passed explicitly, e.g. `new_run(deck="b_red")`.
+
 Known shared flag keys:
 - `gros_michel_extinct`: set by Gros Michel, read by Cavendish.
 - `last_tarot_or_planet`: set by core, read by The Fool.

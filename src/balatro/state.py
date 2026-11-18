@@ -177,7 +177,7 @@ class Run:
     def __init__(self, seed: int | str = 0):
         self.seed = seed
         self.rng = RNG(seed)
-        self.deck_key = "b_red"
+        self.deck_key = ""  # "" = plain baseline deck
         self.stake = 1
         self.phase = Phase.BLIND_SELECT
 
