@@ -123,6 +123,8 @@ class Belief:
 
 
 def canonical(cards_: list[Card]) -> list[Card]:
+    # RULE-UNSURE: the player knows the remaining deck's composition (deck
+    # view) but not its order; canonical uid order erases the order.
     return sorted(cards_, key=lambda c: c.uid)
 
 
@@ -133,7 +135,8 @@ def build_belief(run: Run, rng_seed: str) -> Belief:
     pool = canonical(list(r.draw_pile) + hidden)
     hand = list(r.hand)
     if hidden:
-        # RULE-UNSURE: face-down cards are determinized once per decision.
+        # RULE-UNSURE: face-down hand cards are unknown to the player; they are
+        # determinized once per decision from the unknown pool.
         shuffled = list(pool)
         RNG(f"search-facedown/{rng_seed}").shuffle("facedown", shuffled)
         fill = iter(shuffled[: len(hidden)])
