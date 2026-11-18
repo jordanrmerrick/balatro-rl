@@ -1,9 +1,16 @@
-"""``BalatroMacroEnv``: a gymnasium env where each step is one strategic decision.
+"""``BalatroMacroEnv``: a gymnasium env over the agent's decisions.
 
-The agent acts in ``BLIND_SELECT``, ``SHOP`` and ``PACK``. Whenever the run
-reaches ``Phase.ROUND`` the env plays the whole round with an injected round
-policy (any object with ``act(run) -> Action``; default
-:class:`balatro.policy.GreedyRoundPolicy`).
+``round_mode="policy"`` (default): the agent acts in ``BLIND_SELECT``,
+``SHOP`` and ``PACK``. Whenever the run reaches ``Phase.ROUND`` the env plays
+the whole round with an injected round policy (any object with
+``act(run) -> Action``; default :class:`balatro.policy.GreedyRoundPolicy`).
+
+``round_mode="agent"``: the agent also acts in ``Phase.ROUND``, one step per
+engine action: ``play_subset`` / ``discard_subset`` slots plus the anytime
+slots (sell / move joker, sell / use consumable; consumable targets come from
+the target chooser). Outside rounds both modes are identical. Agent-mode
+games are much longer, so the default ``max_episode_steps`` depends on the
+mode (:data:`DEFAULT_MAX_EPISODE_STEPS`).
 
 Actions are slots of :mod:`balatro.rl.layout`; the mask of legal slots is in
 ``info["action_mask"]`` and :meth:`BalatroMacroEnv.action_masks`.
@@ -23,21 +30,48 @@ from .. import actions as A
 from ..engine import legal_actions, new_run, step
 from ..policy import GreedyRoundPolicy
 from ..registry import load_all_content
-from ..state import Phase, Run
+from ..state import BlindInfo, Phase, RoundState, Run
 from . import layout as L
 from .obs import Vocab, encode, observation_space
+
+ROUND_MODES = ("policy", "agent")
+# Default episode cap per round mode. A policy-mode game is at most ~25 blind
+# decisions plus shop/pack steps; in agent mode every hand, discard and
+# in-round anytime action is a step too (a full game is ~10-20x longer).
+DEFAULT_MAX_EPISODE_STEPS: dict[str, int] = {"policy": 1000, "agent": 5000}
+ANTE_BONUS_SCALES = ("constant", "ante")
+_CARD_SLOTS = slice(L.OFFSETS["play_subset"], L.OFFSETS["discard_subset"] + len(L.SUBSETS))
 
 
 @dataclass
 class RewardConfig:
+    """Reward terms. ``hand_progress`` pays ``coef * (p_after - p_before)``
+    for every played hand, where ``p = min(round.score / round.target, 1)``.
+    ``ante_bonus`` is paid when an ante's boss blind is beaten: the constant
+    itself (``ante_bonus_scale="constant"``) or ``ante_bonus * ante`` for the
+    ante just completed (``"ante"``). Both apply in either round mode."""
+
     blind_cleared: float = 1.0
     win: float = 10.0
     game_over: float = -1.0
     blind_skipped: float = 0.0
+    hand_progress: float = 0.0
+    ante_bonus: float = 0.0
+    ante_bonus_scale: str = "constant"
+
+    def __post_init__(self):
+        if self.ante_bonus_scale not in ANTE_BONUS_SCALES:
+            raise ValueError(f"ante_bonus_scale must be one of {ANTE_BONUS_SCALES}, "
+                             f"got {self.ante_bonus_scale!r}")
 
 
 class RoundPolicyError(RuntimeError):
     pass
+
+
+def round_progress(r: RoundState) -> float:
+    """``min(score / target, 1)`` of a round (the ``hand_progress`` potential)."""
+    return min(r.score / max(r.target, 1), 1.0)
 
 
 class BalatroMacroEnv(gym.Env):
@@ -48,20 +82,27 @@ class BalatroMacroEnv(gym.Env):
         round_policy: Any = None,
         reward: RewardConfig | None = None,
         *,
+        round_mode: str = "policy",
         deck: str = "b_red",
         stake: int = 1,
-        max_episode_steps: int = 1000,
+        max_episode_steps: int | None = None,
         max_round_actions: int = 500,
         clear_prob_fn: Callable[[Run], float] | None = None,
         target_chooser: L.TargetChooser | None = None,
     ):
         super().__init__()
+        if round_mode not in ROUND_MODES:
+            raise ValueError(f"round_mode must be one of {ROUND_MODES}, got {round_mode!r}")
         load_all_content()
+        # In agent mode the round policy only plays the rare round states where
+        # no card slot is legal (a forced card beyond hand position 9).
         self.round_policy = round_policy if round_policy is not None else GreedyRoundPolicy()
         self.reward_cfg = reward or RewardConfig()
+        self.round_mode = round_mode
         self.deck = deck
         self.stake = stake
-        self.max_episode_steps = max_episode_steps
+        self.max_episode_steps = (DEFAULT_MAX_EPISODE_STEPS[round_mode]
+                                  if max_episode_steps is None else max_episode_steps)
         self.max_round_actions = max_round_actions
         self.clear_prob_fn = clear_prob_fn
         self.target_chooser = target_chooser or L.default_target_chooser
@@ -84,6 +125,7 @@ class BalatroMacroEnv(gym.Env):
         self.run_seed = run_seed
         self.steps = 0
         self.blinds_cleared = 0
+        self.hands_played = 0
         self.episode_return = 0.0
         self._truncate = False
         reward = self._advance()
@@ -97,10 +139,13 @@ class BalatroMacroEnv(gym.Env):
             raise ValueError(f"action slot {a} ({L.slot_name(a) if 0 <= a < L.ACTION_DIM else '?'})"
                              f" is masked in phase {self.run.phase}")
         engine_action = self.engine_action(a)
-        reward = 0.0
-        step(self.run, engine_action, validate=False)
-        if isinstance(engine_action, A.SkipBlind):
-            reward += self.reward_cfg.blind_skipped
+        if self.run.phase is Phase.ROUND:
+            reward = self._round_step(engine_action, validate=False)
+        else:
+            reward = 0.0
+            step(self.run, engine_action, validate=False)
+            if isinstance(engine_action, A.SkipBlind):
+                reward += self.reward_cfg.blind_skipped
         reward += self._advance()
         self.steps += 1
         self.episode_return += reward
@@ -114,6 +159,7 @@ class BalatroMacroEnv(gym.Env):
                 "ante": self.run.ante,
                 "blinds_cleared": self.blinds_cleared,
                 "won": bool(self.run.won),
+                "hands_played": self.hands_played,
             }
         return self._obs(), float(reward), terminated, truncated, info
 
@@ -153,14 +199,14 @@ class BalatroMacroEnv(gym.Env):
         return 0.0
 
     def _advance(self) -> float:
-        """Play rounds until the agent has a decision (or the run ends). Returns
-        the reward earned on the way and refreshes the cached mask."""
+        """Move the run on until the agent has a decision (or the run ends).
+        Returns the reward earned on the way and refreshes the cached mask."""
         run = self.run
         assert run is not None
         reward = 0.0
         auto_steps = 0
         while True:
-            if run.phase is Phase.ROUND:
+            if run.phase is Phase.ROUND and self.round_mode == "policy":
                 reward += self._play_round()
                 continue
             if run.phase in (Phase.WON, Phase.GAME_OVER):
@@ -169,6 +215,16 @@ class BalatroMacroEnv(gym.Env):
                 return reward
             legal = legal_actions(run)
             self._mask, self._cands = L.build_mask(legal)
+            if run.phase is Phase.ROUND:
+                if self._mask[_CARD_SLOTS].any():
+                    return reward
+                # No play/discard slot is legal (only when a forced card sits at
+                # hand position 10+): the round policy takes this one action.
+                if auto_steps >= self.max_round_actions:
+                    raise RoundPolicyError("round policy took too many fallback actions")
+                reward += self._round_step(self.round_policy.act(run), validate=True)
+                auto_steps += 1
+                continue
             if self._mask.any():
                 return reward
             # Only unmapped actions are legal (e.g. indices beyond the padding):
@@ -179,21 +235,46 @@ class BalatroMacroEnv(gym.Env):
             step(run, legal[0], validate=False)
             auto_steps += 1
 
+    def _round_step(self, action: A.Action, *, validate: bool) -> float:
+        """Apply one ``Phase.ROUND`` action and return its round rewards:
+        ``hand_progress`` for a played hand, and the blind/ante rewards if the
+        action ended the round (terminal rewards are added by ``_advance``)."""
+        run = self.run
+        assert run is not None and run.phase is Phase.ROUND and run.round is not None
+        r = run.round
+        blind, ante = r.blind, run.ante
+        before = round_progress(r)
+        step(run, action, validate=validate)
+        reward = 0.0
+        if isinstance(action, A.PlayHand):
+            self.hands_played += 1
+            reward += self.reward_cfg.hand_progress * (round_progress(r) - before)
+        if run.phase is not Phase.ROUND or run.round is not r:
+            reward += self._round_end_reward(blind, ante)
+        return reward
+
+    def _round_end_reward(self, blind: BlindInfo, ante: int) -> float:
+        if blind.state != "defeated":
+            return 0.0
+        self.blinds_cleared += 1
+        reward = self.reward_cfg.blind_cleared
+        if blind.kind == "boss":
+            scale = ante if self.reward_cfg.ante_bonus_scale == "ante" else 1
+            reward += self.reward_cfg.ante_bonus * scale
+        return reward
+
     def _play_round(self) -> float:
         run = self.run
         assert run is not None and run.round is not None
-        blind = run.round.blind
         n = 0
+        reward = 0.0
         while run.phase is Phase.ROUND:
             if n >= self.max_round_actions:
                 raise RoundPolicyError(
                     f"round policy took more than {self.max_round_actions} actions")
-            step(run, self.round_policy.act(run))
+            reward += self._round_step(self.round_policy.act(run), validate=True)
             n += 1
-        if blind.state == "defeated":
-            self.blinds_cleared += 1
-            return self.reward_cfg.blind_cleared
-        return 0.0
+        return reward
 
 
 def _import_object(path: str):
@@ -206,10 +287,22 @@ def _import_object(path: str):
     return getattr(importlib.import_module(mod), name)
 
 
-def resolve_round_policy(spec: str):
-    """``"greedy"`` or ``"module:ClassName"`` (instantiated with no args)."""
+CHECKPOINT_PREFIX = "checkpoint:"
+
+
+def resolve_round_policy(spec: Any):
+    """``"greedy"``, ``"checkpoint:PATH"`` (a
+    :class:`~balatro.rl.policy_adapter.ModelRoundPolicy` on that checkpoint),
+    ``"module:ClassName"`` (instantiated with no args), or a policy object
+    (returned as is; it must be picklable to reach subprocess workers)."""
+    if not isinstance(spec, str):
+        return spec
     if spec == "greedy":
         return GreedyRoundPolicy()
+    if spec.startswith(CHECKPOINT_PREFIX):
+        from .policy_adapter import ModelRoundPolicy
+
+        return ModelRoundPolicy(spec[len(CHECKPOINT_PREFIX):])
     return _import_object(spec)()
 
 
@@ -217,24 +310,37 @@ def resolve_round_policy(spec: str):
 class EnvSpec:
     """Picklable description of an env, so subprocess workers can build it.
 
-    ``round_policy`` is ``"greedy"`` or ``"module:ClassName"``;
-    ``clear_prob_fn`` is ``None`` or ``"module:function"`` (``(run) -> float``)."""
+    ``round_policy`` is anything :func:`resolve_round_policy` accepts;
+    ``round_mode`` is ``"policy"`` or ``"agent"``; ``max_episode_steps=None``
+    uses the mode's default; ``clear_prob_fn`` is ``None`` or
+    ``"module:function"`` (``(run) -> float``)."""
 
-    round_policy: str = "greedy"
+    round_policy: Any = "greedy"
+    round_mode: str = "policy"
     deck: str = "b_red"
     stake: int = 1
-    max_episode_steps: int = 1000
+    max_episode_steps: int | None = None
     clear_prob_fn: str | None = None
     blind_cleared_reward: float = 1.0
     win_reward: float = 10.0
     game_over_reward: float = -1.0
     blind_skipped_reward: float = 0.0
+    hand_progress_reward: float = 0.0
+    ante_bonus_reward: float = 0.0
+    ante_bonus_scale: str = "constant"
+
+    def reward_config(self) -> RewardConfig:
+        return RewardConfig(
+            blind_cleared=self.blind_cleared_reward, win=self.win_reward,
+            game_over=self.game_over_reward, blind_skipped=self.blind_skipped_reward,
+            hand_progress=self.hand_progress_reward, ante_bonus=self.ante_bonus_reward,
+            ante_bonus_scale=self.ante_bonus_scale)
 
     def build(self) -> BalatroMacroEnv:
         return BalatroMacroEnv(
             round_policy=resolve_round_policy(self.round_policy),
-            reward=RewardConfig(self.blind_cleared_reward, self.win_reward,
-                                self.game_over_reward, self.blind_skipped_reward),
+            reward=self.reward_config(),
+            round_mode=self.round_mode,
             deck=self.deck,
             stake=self.stake,
             max_episode_steps=self.max_episode_steps,

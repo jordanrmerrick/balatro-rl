@@ -16,9 +16,20 @@ score per kind, and a subset's logit is the sum of its cards' scores plus a
 learned bias per (kind, subset size) and a CLS-conditioned bias per kind. Card
 tokens are contextual (they attend to each other, jokers, the round state), so
 the sum can still express "these cards make a flush together".
+
+Optional pairwise term (``card_pair_dim > 0``, off by default): every pair of
+hand cards in a subset adds a symmetric bilinear score
+``(q_i . k_j + q_j . k_i) / sqrt(card_pair_dim)`` per kind, so the head can
+also score "these two cards belong together" directly (pairs, suits, ranks
+next to each other). Its weights start near zero, so it starts as the
+factorized head. It adds ``2 * 2 * d_model * card_pair_dim`` (+ biases)
+parameters and two small matmuls.
 """
 
 from __future__ import annotations
+
+import itertools
+import math
 
 import torch
 from torch import nn
@@ -41,11 +52,23 @@ assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) | set(L.CARD_GROUPS) == {
     g for g, _ in L.SLOT_GROUPS}
 
 MASK_VALUE = -1e8
+# Hand-position pairs (i < j) in a fixed order, for the pairwise card term.
+CARD_PAIRS: tuple[tuple[int, int], ...] = tuple(itertools.combinations(range(L.MAX_HAND), 2))
+
+
+def pair_membership() -> torch.Tensor:
+    """[len(SUBSETS), len(CARD_PAIRS)] 0/1: the hand-position pairs inside each subset."""
+    index = {p: k for k, p in enumerate(CARD_PAIRS)}
+    m = torch.zeros(len(L.SUBSETS), len(CARD_PAIRS))
+    for s, subset in enumerate(L.SUBSETS):
+        for p in itertools.combinations(subset, 2):
+            m[s, index[p]] = 1.0
+    return m
 
 
 class BalatroPolicy(nn.Module):
     def __init__(self, vocab_size: int, d_model: int = 128, n_layers: int = 3, n_heads: int = 4,
-                 ff_dim: int = 512, dropout: float = 0.0):
+                 ff_dim: int = 512, dropout: float = 0.0, card_pair_dim: int = 0):
         super().__init__()
         self.vocab_size = vocab_size
         self.d_model = d_model
@@ -77,6 +100,16 @@ class BalatroPolicy(nn.Module):
         member = torch.as_tensor(L.subset_membership())
         self.register_buffer("subset_member", member, persistent=False)
         self.register_buffer("subset_size", member.sum(1).long() - 1, persistent=False)
+        self.card_pair_dim = card_pair_dim
+        if card_pair_dim > 0:
+            # q and k per kind: [.., kinds, 2, card_pair_dim]
+            self.card_pair_proj = nn.Linear(d_model, len(L.CARD_GROUPS) * 2 * card_pair_dim)
+            nn.init.normal_(self.card_pair_proj.weight, std=0.01)
+            nn.init.zeros_(self.card_pair_proj.bias)
+            self.register_buffer("pair_member", pair_membership(), persistent=False)
+            ii, jj = zip(*CARD_PAIRS)
+            self.register_buffer("pair_i", torch.tensor(ii), persistent=False)
+            self.register_buffer("pair_j", torch.tensor(jj), persistent=False)
         nn.init.normal_(self.cls, std=0.02)
         for head in [self.global_head, *self.entity_heads.values(), self.card_head,
                      self.card_cls_bias]:
@@ -118,11 +151,14 @@ class BalatroPolicy(nn.Module):
         head_out = {etype: self.entity_heads[etype](ent[etype]) for etype in ENTITY_HEADS}
         card_scores = self.card_head(ent["hand_card"])  # [B, MAX_HAND, kinds]
         card_bias = self.card_cls_bias(cls)  # [B, kinds]
+        pair_scores = self._pair_scores(ent["hand_card"]) if self.card_pair_dim else None
         parts = []
         for group, n in L.SLOT_GROUPS:
             if group in L.CARD_GROUPS:
                 k = L.CARD_GROUPS.index(group)
                 subset = card_scores[..., k] @ self.subset_member.T  # [B, n_subsets]
+                if pair_scores is not None:
+                    subset = subset + pair_scores[..., k] @ self.pair_member.T
                 parts.append(subset + self.subset_size_bias[k][self.subset_size]
                              + card_bias[:, k:k + 1])
             elif group in L.GLOBAL_GROUPS:
@@ -134,6 +170,15 @@ class BalatroPolicy(nn.Module):
         logits = torch.cat(parts, dim=1)
         value = self.value_head(cls).squeeze(-1)
         return logits, value
+
+    def _pair_scores(self, cards: torch.Tensor) -> torch.Tensor:
+        """[B, len(CARD_PAIRS), kinds] symmetric bilinear scores of card pairs."""
+        b, n, _ = cards.shape
+        qk = self.card_pair_proj(cards).view(b, n, len(L.CARD_GROUPS), 2, self.card_pair_dim)
+        q, k = qk[..., 0, :], qk[..., 1, :]  # [B, n, kinds, p]
+        qi, qj = q[:, self.pair_i], q[:, self.pair_j]
+        ki, kj = k[:, self.pair_i], k[:, self.pair_j]
+        return ((qi * kj).sum(-1) + (qj * ki).sum(-1)) / math.sqrt(self.card_pair_dim)
 
     def get_action_and_value(self, obs: dict[str, torch.Tensor], action_mask: torch.Tensor,
                              action: torch.Tensor | None = None):
