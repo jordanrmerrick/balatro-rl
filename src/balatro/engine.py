@@ -302,6 +302,7 @@ def play_hand(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
         boss.on_hand_played(run, played)
     pre = evaluate_hand(played, run.rule_flags())
     run.hand_play_counts[pre.hand] += 1
+    run.flags["hands_played_total"] = run.flags.get("hands_played_total", 0) + 1
     ctx = score_hand(run, played, list(r.hand))
     run.last_hand_played = ctx.hand
     r.hand_types_played.append(ctx.hand)
@@ -411,6 +412,7 @@ def win_round(run: Run, *, saved: bool = False) -> None:
     }
     run.money += sum(v for k, v in breakdown.items() if k != "gold_cards")
     run.flags["last_cashout"] = breakdown
+    run.flags["unused_discards_total"] = run.flags.get("unused_discards_total", 0) + r.discards_left
     for c in run.deck:
         c.debuffed = False
         c.face_down = False

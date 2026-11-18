@@ -116,13 +116,45 @@ class RoundState:
     state: dict[str, Any] = field(default_factory=dict)  # scratch for bosses
 
 
+@dataclass(eq=False)
+class ShopItem:
+    """One item in the shop's main row (or a booster-pack choice).
+
+    kind: "joker" | "consumable" | "card" (playing card)."""
+
+    kind: str
+    key: str | None = None  # joker / consumable key; None for playing cards
+    card: Card | None = None  # playing card, when kind == "card"
+    edition: Edition | None = None
+    cost: int = 0
+    eternal: bool = False
+    perishable: bool = False
+    rental: bool = False
+    uid: int = field(default_factory=next_uid)
+
+
+@dataclass(eq=False)
+class PackItem:
+    """A booster pack. kind: "arcana" | "celestial" | "spectral" | "standard" |
+    "buffoon"; size: "normal" | "jumbo" | "mega"."""
+
+    kind: str
+    size: str = "normal"
+    cost: int = 4
+    uid: int = field(default_factory=next_uid)
+
+
 @dataclass
 class ShopState:
-    """Owned by the shop module; core only creates/clears it."""
+    """Owned by the shop module; core only creates/clears it.
 
-    cards: list[Any] = field(default_factory=list)
+    Tags edit this in their ``shop_enter`` hook (e.g. set an item's cost to 0).
+    The next reroll costs ``reroll_cost``; after a paid reroll the shop sets
+    ``reroll_cost += 1`` (so a tag can set it to 0 for D6 Tag)."""
+
+    cards: list[ShopItem] = field(default_factory=list)
     vouchers: list[str] = field(default_factory=list)
-    packs: list[Any] = field(default_factory=list)
+    packs: list[PackItem] = field(default_factory=list)
     reroll_cost: int = 5
     free_rerolls: int = 0
     state: dict[str, Any] = field(default_factory=dict)
@@ -132,8 +164,8 @@ class ShopState:
 class PackState:
     """Owned by the shop module: an open booster pack."""
 
-    kind: str
-    choices: list[Any]
+    pack: PackItem
+    choices: list[ShopItem]
     picks_left: int
     return_phase: Phase = Phase.SHOP
     state: dict[str, Any] = field(default_factory=dict)

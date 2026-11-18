@@ -76,11 +76,19 @@ Useful `ctx` members:
 - `engine.add_tag(run, key)`, `engine.draw_to_hand(run, n)`.
 - `pools.random_joker_key(run, rarity)`, `pools.random_consumable_key(run, kind)`, `pools.planet_for(hand)`.
 
+Shop contract:
+- Shop data types are `ShopItem`, `PackItem`, `ShopState` and `PackState` in `state.py`.
+- Tags change the shop in their `shop_enter(run, tag)` hook, which the shop lane emits after building the shop. Example: Coupon Tag sets item costs to 0.
+- After a paid reroll the shop sets `shop.reroll_cost += 1`. It never recomputes the cost from the base, so D6 Tag can set it to 0.
+- Pack-granting tags call `shop.open_pack(run, PackItem(...), return_phase=Phase.BLIND_SELECT)`.
+- Chaos the Clown adds `run.shop.free_rerolls += 1` in `shop_enter`; the shop spends free rerolls first.
+- The shop checks vouchers with `run.has_voucher(key)` for Telescope, Omen Globe and Magic Trick, and reads the `Run` attributes the vouchers set.
+
 Known shared flag keys:
 - `gros_michel_extinct`: set by Gros Michel, read by Cavendish.
 - `last_tarot_or_planet`: set by core, read by The Fool.
 - `consumables_used`: a dict of counts by kind.
-- `blinds_skipped`, `last_cashout`.
+- `blinds_skipped`, `last_cashout`, `hands_played_total`, `unused_discards_total` (set by core).
 
 Base-value attributes that vouchers, decks and stakes change are listed in `Run.__init__`.
 
