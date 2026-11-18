@@ -1,0 +1,23 @@
+[project]
+name = "balatro"
+version = "0.1.0"
+description = "Headless Balatro simulator and agents for RL experiments"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+rl = ["torch>=2.5", "numpy>=2.0", "gymnasium>=1.0"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["uv_build>=0.13.3,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
