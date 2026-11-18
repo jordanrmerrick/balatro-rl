@@ -3,10 +3,43 @@
 Use :func:`train` with a :class:`PPOConfig`, or ``scripts/train_rl.py``.
 Outputs go to ``<out_dir>/<run_name>/``: ``config.json``, ``log.csv`` (one row
 per update) and checkpoints ``ckpt_<update>.pt`` / ``latest.pt``.
+
+Rollouts collect exactly ``num_steps`` steps per env per update into
+``[num_steps, num_envs]`` buffers, so every env column is that env's own
+contiguous trajectory and GAE is computed per env, bootstrapped from the env's
+next observation. Three collection paths fill the same buffers:
+
+* ``vec_env="sync"`` / ``"subproc"``: lockstep, every step waits for all envs.
+* ``vec_env="async"`` (:class:`AsyncVecEnv`): the learner acts on whichever envs
+  are ready (one batched forward over all ready envs); an env that has its
+  ``num_steps`` steps waits for the update. Fast, but not bit-reproducible:
+  which envs share a forward depends on timing, and a row's logits differ in
+  the last float bits between batch sizes.
+* ``vec_env="async"`` with ``async_deterministic=True``: each worker's env
+  group is one fixed batch, acted on as soon as the whole group is ready, with
+  its own sampling generator. Groups never wait for each other, and results
+  depend only on the seed and ``num_workers``. With ``num_workers=1`` it is
+  identical to the lockstep paths.
+
+Actions are sampled with Gumbel-max noise from explicit ``torch.Generator``s
+(group ``g`` uses ``SeedSequence([seed, g])``; lockstep paths use group 0), so
+sampling does not depend on the global torch RNG or on the rollout device.
+
+Rollout inference runs on ``rollout_device`` (default CPU: small batches are
+faster there) and updates on ``device``; the rollout copy of the weights is
+synced after every update.
+
+Optional reference-policy KL: with ``ref_checkpoint`` set, the loss adds
+``C(t) * KL(pi || pi_ref)`` over legal actions, averaged over the minibatch
+states in scope (``ref_kl_scope="round"``: states whose mask has a card-play
+slot; ``"all"``: every state). ``C(t) = ref_kl_coef * max(0, 1 - t /
+ref_kl_anneal_steps)`` with ``t`` the env steps collected before the update's
+rollout (constant if ``ref_kl_anneal_steps <= 0``).
 """
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import time
@@ -18,10 +51,11 @@ import numpy as np
 import torch
 from torch import nn
 
+from . import layout as L
 from .env import EnvSpec
 from .layout import ACTION_DIM
-from .model import BalatroPolicy, count_parameters
-from .vec_env import SubprocVecEnv, SyncVecEnv
+from .model import MASK_VALUE, BalatroPolicy, count_parameters
+from .vec_env import AsyncVecEnv, SubprocVecEnv, SyncVecEnv
 
 
 @dataclass
@@ -29,12 +63,19 @@ class PPOConfig:
     run_name: str = "ppo"
     out_dir: str = "runs"
     seed: int = 0
-    device: str = "auto"  # "auto" -> mps if available else cpu
+    device: str = "auto"  # update device; "auto" -> mps if available else cpu
+    rollout_device: str = "cpu"  # policy inference while collecting rollouts
     num_envs: int = 8
-    vec_env: str = "subproc"  # "subproc" | "sync"
-    # Worker processes for "subproc" (None: one per env). Use fewer workers
-    # than envs to pack several envs per process (much higher throughput).
+    vec_env: str = "subproc"  # "subproc" | "sync" | "async"
+    # Worker processes for "subproc"/"async" (None: one per env). Use fewer
+    # workers than envs to pack several envs per process.
     num_workers: int | None = None
+    # "async" only: fixed per-worker batches, reproducible for a given seed and
+    # num_workers (see module docstring).
+    async_deterministic: bool = False
+    # "async" only (non-deterministic mode): act once this many envs are ready
+    # (or every env that is still collecting, if fewer).
+    async_min_batch: int = 1
     num_steps: int = 128  # rollout length per env
     total_timesteps: int = 1_000_000
     learning_rate: float = 2.5e-4
@@ -55,6 +96,13 @@ class PPOConfig:
     n_layers: int = 3
     n_heads: int = 4
     ff_dim: int = 512
+    # Start from a checkpoint's weights (strict=False; the vocab must match).
+    init_checkpoint: str | None = None
+    # Reference-policy KL (see module docstring).
+    ref_checkpoint: str | None = None
+    ref_kl_coef: float = 0.0
+    ref_kl_anneal_steps: int = 0
+    ref_kl_scope: str = "round"  # "round" | "all"
     env: EnvSpec = field(default_factory=EnvSpec)
 
     @property
@@ -90,6 +138,8 @@ def make_vec_env(cfg: PPOConfig):
         return SubprocVecEnv(fns, num_workers=cfg.num_workers)
     if cfg.vec_env == "sync":
         return SyncVecEnv(fns)
+    if cfg.vec_env == "async":
+        return AsyncVecEnv(fns, num_workers=cfg.num_workers)
     raise ValueError(f"unknown vec_env {cfg.vec_env!r}")
 
 
@@ -98,11 +148,298 @@ def build_model(cfg: PPOConfig, vocab_size: int) -> BalatroPolicy:
                          n_heads=cfg.n_heads, ff_dim=cfg.ff_dim)
 
 
+# Card-play slots (layout.CARD_GROUPS): used for the "round" KL scope and the
+# card-play step fraction.
+CARD_SLOTS = np.zeros(ACTION_DIM, dtype=bool)
+for _g in L.CARD_GROUPS:
+    CARD_SLOTS[L.OFFSETS[_g]:L.OFFSETS[_g] + dict(L.SLOT_GROUPS)[_g]] = True
+del _g
+
+ANTE_BUCKETS = (*(f"ep_ante_{a}" for a in range(1, 9)), "ep_ante_9plus")
+
 LOG_FIELDS = ("update", "global_step", "elapsed_s", "env_steps_per_s", "rollout_s", "update_s",
               "lr", "episodes",
               "ep_return_mean", "ep_len_mean", "ep_blinds_mean", "ep_ante_mean", "win_rate",
               "policy_loss", "value_loss", "entropy", "approx_kl", "clipfrac",
-              "explained_variance")
+              "explained_variance",
+              "rollout_steps_per_s", "episodes_won", *ANTE_BUCKETS, "card_play_frac",
+              "ref_kl", "ref_kl_coef")
+
+
+# --------------------------------------------------------------------------- distributions
+
+
+def masked_log_probs(logits: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Log-probabilities of the masked categorical policy (masked slots get
+    ~-1e8). Same distribution as ``BalatroPolicy.get_action_and_value``."""
+    logits = torch.where(mask, logits, torch.full_like(logits, MASK_VALUE))
+    return torch.log_softmax(logits, dim=-1)
+
+
+def masked_entropy(logp: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    return -torch.where(mask, logp.exp() * logp, torch.zeros_like(logp)).sum(-1)
+
+
+def masked_kl(logp: torch.Tensor, ref_logp: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Per-row ``KL(pi || pi_ref)`` over legal actions."""
+    return torch.where(mask, logp.exp() * (logp - ref_logp), torch.zeros_like(logp)).sum(-1)
+
+
+def ref_kl_coef_at(cfg: PPOConfig, step: int) -> float:
+    """``C(t)``: ``ref_kl_coef`` decayed linearly to 0 at ``ref_kl_anneal_steps``."""
+    if cfg.ref_kl_anneal_steps <= 0:
+        return float(cfg.ref_kl_coef)
+    return float(cfg.ref_kl_coef) * max(0.0, 1.0 - step / cfg.ref_kl_anneal_steps)
+
+
+def ref_kl_rows(masks: torch.Tensor, scope: str) -> torch.Tensor:
+    """Bool [B]: the states the reference KL applies to."""
+    if scope == "all":
+        return torch.ones(masks.shape[0], dtype=torch.bool, device=masks.device)
+    if scope == "round":
+        card = torch.as_tensor(CARD_SLOTS, device=masks.device)
+        return (masks & card).any(-1)
+    raise ValueError(f"unknown ref_kl_scope {scope!r} (expected 'round' or 'all')")
+
+
+def group_generator(seed: int, group: int) -> torch.Generator:
+    """Sampling RNG for env group ``group`` (lockstep collection is group 0)."""
+    s = int(np.random.SeedSequence([seed, group]).generate_state(1, dtype=np.uint64)[0])
+    return torch.Generator().manual_seed(s & ((1 << 63) - 1))
+
+
+class RolloutPolicy:
+    """Batched action sampling on the rollout device.
+
+    ``act`` draws Gumbel noise on the CPU from the given generator, so the
+    sampled actions depend only on the batch contents and that generator."""
+
+    def __init__(self, model: nn.Module, device: torch.device):
+        self.model, self.device = model, device
+
+    @torch.no_grad()
+    def act(self, obs: dict[str, np.ndarray], mask: np.ndarray, gen: torch.Generator
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        logits, value = self.model(obs_to_tensors(obs, self.device))
+        mask_t = torch.as_tensor(mask, device=self.device)
+        logp = masked_log_probs(logits, mask_t)
+        u = torch.rand(logp.shape, generator=gen).clamp_(1e-12, 1.0 - 1e-7)
+        gumbel = -torch.log(-torch.log(u))
+        action = (logp + gumbel.to(self.device)).argmax(-1)
+        logprob = logp.gather(1, action[:, None]).squeeze(1)
+        return (action.cpu().numpy(), logprob.float().cpu().numpy(),
+                value.float().cpu().numpy())
+
+
+def make_rollout_model(model: nn.Module, rollout_device: torch.device) -> nn.Module:
+    """``model`` itself if it already lives on ``rollout_device``, else a copy there."""
+    if next(model.parameters()).device == rollout_device:
+        return model
+    return copy.deepcopy(model).to(rollout_device)
+
+
+def sync_weights(dst: nn.Module, src: nn.Module) -> None:
+    if dst is not src:
+        dst.load_state_dict(src.state_dict())
+
+
+# --------------------------------------------------------------------------- rollouts
+
+
+class RolloutBuffer:
+    """``[T, N]`` numpy buffers. ``dones[t, i]`` is 1 when ``obs[t, i]`` starts
+    a new episode (the previous step of env ``i`` ended one)."""
+
+    def __init__(self, obs_space, num_steps: int, num_envs: int):
+        T, N = num_steps, num_envs
+        self.obs = {k: np.zeros((T, N, *sp.shape), dtype=sp.dtype)
+                    for k, sp in obs_space.spaces.items()}
+        self.masks = np.zeros((T, N, ACTION_DIM), dtype=bool)
+        self.actions = np.zeros((T, N), dtype=np.int64)
+        self.logprobs = np.zeros((T, N), dtype=np.float32)
+        self.rewards = np.zeros((T, N), dtype=np.float32)
+        self.dones = np.zeros((T, N), dtype=np.float32)
+        self.values = np.zeros((T, N), dtype=np.float32)
+
+
+class RolloutCollector:
+    """Fills a :class:`RolloutBuffer` each call to :meth:`collect`, carrying each
+    env's state (next obs/mask/done) across updates."""
+
+    def __init__(self, envs, policy: RolloutPolicy, buf: RolloutBuffer, seed: int,
+                 deterministic: bool = False, min_batch: int = 1):
+        self.envs, self.policy, self.buf = envs, policy, buf
+        self.T, self.N = buf.actions.shape
+        self.is_async = isinstance(envs, AsyncVecEnv)
+        self.deterministic = deterministic
+        self.min_batch = max(1, int(min_batch))
+        n_groups = len(envs.groups) if self.is_async and deterministic else 1
+        self.gens = [group_generator(seed, g) for g in range(n_groups)]
+        obs, mask = envs.reset(seed=seed)
+        self.next_obs = {k: np.array(v) for k, v in obs.items()}
+        self.next_mask = np.array(mask)
+        self.next_done = np.zeros(self.N, dtype=np.float32)
+        self.forward_batches: list[int] = []  # batch sizes of the last collect
+
+    def collect(self) -> list[dict[str, Any]]:
+        """One rollout of ``T`` steps per env. Returns the finished episodes'
+        stats, ordered by (step index, env index)."""
+        self.forward_batches = []
+        if self.is_async:
+            episodes = self._collect_async()
+        else:
+            episodes = self._collect_lockstep()
+        episodes.sort(key=lambda e: (e[0], e[1]))
+        return [e[2] for e in episodes]
+
+    def _act(self, t_idx, env_idx, gen) -> np.ndarray:
+        buf = self.buf
+        obs = {k: v[env_idx] for k, v in self.next_obs.items()}
+        mask = self.next_mask[env_idx]
+        for k, v in obs.items():
+            buf.obs[k][t_idx, env_idx] = v
+        buf.masks[t_idx, env_idx] = mask
+        buf.dones[t_idx, env_idx] = self.next_done[env_idx]
+        action, logprob, value = self.policy.act(obs, mask, gen)
+        buf.actions[t_idx, env_idx] = action
+        buf.logprobs[t_idx, env_idx] = logprob
+        buf.values[t_idx, env_idx] = value
+        self.forward_batches.append(len(action))
+        return action
+
+    def _collect_lockstep(self) -> list[tuple[int, int, dict]]:
+        episodes = []
+        every = np.arange(self.N)
+        for t in range(self.T):
+            action = self._act(t, every, self.gens[0])
+            obs, rew, done, mask, infos = self.envs.step(action)
+            self.buf.rewards[t] = rew
+            for k, v in obs.items():
+                self.next_obs[k][:] = v
+            self.next_mask[:] = mask
+            self.next_done[:] = done
+            episodes.extend((t, i, info["episode"]) for i, info in enumerate(infos)
+                            if "episode" in info)
+        return episodes
+
+    def _collect_async(self) -> list[tuple[int, int, dict]]:
+        envs, T = self.envs, self.T
+        t_env = np.zeros(self.N, dtype=np.int64)
+        ready = np.ones(self.N, dtype=bool)  # obs available, no step in flight
+        episodes = []
+        groups = [np.asarray(g, dtype=np.int64) for g in envs.groups]
+        while True:
+            collecting = t_env < T
+            if self.deterministic:
+                batches = [(g, self.gens[k]) for k, g in enumerate(groups)
+                           if ready[g].all() and collecting[g[0]]]
+            else:
+                ids = np.flatnonzero(ready & collecting)
+                in_flight = int((~ready & collecting).sum())
+                need = min(self.min_batch, len(ids) + in_flight)
+                batches = [(ids, self.gens[0])] if len(ids) and (
+                    len(ids) >= need or in_flight == 0) else []
+            for ids, gen in batches:
+                action = self._act(t_env[ids], ids, gen)
+                ready[ids] = False
+                envs.send(ids, action)
+            if ready.all():
+                break  # nothing in flight, so every env has its T steps
+            results = envs.recv(1)
+            ids = np.asarray([r.env_id for r in results], dtype=np.int64)
+            obs, mask = envs.observe(ids)
+            for k, v in obs.items():
+                self.next_obs[k][ids] = v
+            self.next_mask[ids] = mask
+            for r in results:
+                i, t = r.env_id, int(t_env[r.env_id])
+                self.buf.rewards[t, i] = r.reward
+                self.next_done[i] = float(r.done)
+                if "episode" in r.info:
+                    episodes.append((t, i, r.info["episode"]))
+            t_env[ids] += 1
+            ready[ids] = True
+        assert (t_env == T).all()
+        return episodes
+
+
+# --------------------------------------------------------------------------- checkpoints
+
+
+def _load_payload(path: str | Path) -> dict[str, Any]:
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def check_vocab(payload: dict[str, Any], vocab: list[str], what: str) -> None:
+    ck = list(payload.get("vocab") or [])
+    if ck == list(vocab):
+        return
+    diff = next((i for i, (a, b) in enumerate(zip(ck, vocab)) if a != b), min(len(ck), len(vocab)))
+    a = ck[diff] if diff < len(ck) else "<end>"
+    b = vocab[diff] if diff < len(vocab) else "<end>"
+    raise ValueError(
+        f"{what}: vocabulary mismatch (checkpoint has {len(ck)} tokens, env has {len(vocab)}; "
+        f"first difference at index {diff}: checkpoint {a!r} vs env {b!r}). The checkpoint was "
+        f"trained with different registered content and cannot be used with this env.")
+
+
+def init_from_checkpoint(model: nn.Module, path: str | Path, vocab: list[str]) -> dict[str, list]:
+    """Load ``path``'s weights into ``model`` with ``strict=False``. Fails on a
+    vocab mismatch or on tensors whose shapes differ; returns the missing and
+    unexpected keys."""
+    payload = _load_payload(path)
+    check_vocab(payload, vocab, f"--init-checkpoint {path}")
+    state = payload["model"]
+    own = model.state_dict()
+    bad = [f"{k}: checkpoint {tuple(v.shape)} vs model {tuple(own[k].shape)}"
+           for k, v in state.items() if k in own and tuple(v.shape) != tuple(own[k].shape)]
+    if bad:
+        c = payload.get("config", {})
+        arch = {k: c.get(k) for k in ("d_model", "n_layers", "n_heads", "ff_dim")}
+        raise ValueError(f"--init-checkpoint {path}: {len(bad)} tensor shape(s) differ "
+                         f"(checkpoint architecture {arch}): " + "; ".join(bad[:5]))
+    res = model.load_state_dict(state, strict=False)
+    return {"missing_keys": list(res.missing_keys), "unexpected_keys": list(res.unexpected_keys)}
+
+
+def load_reference(path: str | Path, vocab: list[str], device: torch.device) -> BalatroPolicy:
+    model, payload = load_policy(path, device="cpu")
+    check_vocab(payload, vocab, f"--ref-checkpoint {path}")
+    model = model.to(device).eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model
+
+
+# --------------------------------------------------------------------------- logging
+
+
+def episode_stats(episodes: list[dict[str, Any]]) -> dict[str, float]:
+    """Means, ``episodes_won`` and the ante histogram (fractions of finished
+    episodes; ante 9+ in one bucket, ante < 1 counted as 1)."""
+    out = {
+        "episodes": len(episodes),
+        "ep_return_mean": _mean(e["r"] for e in episodes),
+        "ep_len_mean": _mean(e["l"] for e in episodes),
+        "ep_blinds_mean": _mean(e["blinds_cleared"] for e in episodes),
+        "ep_ante_mean": _mean(e["ante"] for e in episodes),
+        "win_rate": _mean(float(e["won"]) for e in episodes),
+        "episodes_won": sum(1 for e in episodes if e["won"]),
+    }
+    counts = np.zeros(len(ANTE_BUCKETS))
+    for e in episodes:
+        counts[min(max(int(e["ante"]), 1), 9) - 1] += 1
+    for name, c in zip(ANTE_BUCKETS, counts):
+        out[name] = float(c / len(episodes)) if episodes else float("nan")
+    return out
+
+
+def card_play_fraction(actions: np.ndarray) -> float:
+    """Fraction of rollout steps whose action was a card-play slot."""
+    return float(CARD_SLOTS[np.asarray(actions).reshape(-1)].mean())
+
+
+# --------------------------------------------------------------------------- training
 
 
 def train(cfg: PPOConfig) -> dict[str, Any]:
@@ -110,6 +447,9 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
     torch.manual_seed(cfg.seed)
     mb_rng = np.random.default_rng(cfg.seed)  # minibatch shuffling
     device = pick_device(cfg.device)
+    rollout_device = pick_device(cfg.rollout_device)
+    if cfg.ref_kl_scope not in ("round", "all"):
+        raise ValueError(f"unknown ref_kl_scope {cfg.ref_kl_scope!r} (expected 'round' or 'all')")
     run_dir = Path(cfg.out_dir) / cfg.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -117,23 +457,24 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
     vocab = list(probe.vocab.tokens)
     obs_space = probe.observation_space
     del probe
-    model = build_model(cfg, len(vocab)).to(device)
+    model = build_model(cfg, len(vocab))
+    init_report = None
+    if cfg.init_checkpoint:
+        init_report = init_from_checkpoint(model, cfg.init_checkpoint, vocab)
+        print(f"init from {cfg.init_checkpoint}: missing keys {init_report['missing_keys']}, "
+              f"unexpected keys {init_report['unexpected_keys']}")
+    model = model.to(device)
+    ref_model = load_reference(cfg.ref_checkpoint, vocab, device) if cfg.ref_checkpoint else None
+    rollout_model = make_rollout_model(model, rollout_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
     (run_dir / "config.json").write_text(json.dumps(
-        {**asdict(cfg), "device_resolved": str(device), "params": count_parameters(model),
-         "vocab_size": len(vocab)}, indent=2))
+        {**asdict(cfg), "device_resolved": str(device),
+         "rollout_device_resolved": str(rollout_device), "params": count_parameters(model),
+         "vocab_size": len(vocab), "init_report": init_report}, indent=2))
 
-    envs = make_vec_env(cfg)
     T, N = cfg.num_steps, cfg.num_envs
-    buf_obs = {k: torch.zeros((T, N, *sp.shape), dtype=TORCH_DTYPES[np.dtype(sp.dtype)],
-                              device=device)
-               for k, sp in obs_space.spaces.items()}
-    buf_masks = torch.zeros((T, N, ACTION_DIM), dtype=torch.bool, device=device)
-    buf_actions = torch.zeros((T, N), dtype=torch.long, device=device)
-    buf_logprobs = torch.zeros((T, N), device=device)
-    buf_rewards = torch.zeros((T, N), device=device)
-    buf_dones = torch.zeros((T, N), device=device)
-    buf_values = torch.zeros((T, N), device=device)
+    buf = RolloutBuffer(obs_space, T, N)
+    envs = make_vec_env(cfg)
 
     with open(run_dir / "log.csv", "w", newline="") as log_file:
         writer = csv.DictWriter(log_file, fieldnames=LOG_FIELDS)
@@ -143,106 +484,24 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
         global_step = 0
         row: dict[str, Any] = {}
         try:
-            next_obs_np, next_mask_np = envs.reset(seed=cfg.seed)
-            next_obs = obs_to_tensors(next_obs_np, device)
-            next_mask = torch.as_tensor(next_mask_np, device=device)
-            next_done = torch.zeros(N, device=device)
+            collector = RolloutCollector(envs, RolloutPolicy(rollout_model, rollout_device), buf,
+                                         cfg.seed, deterministic=cfg.async_deterministic,
+                                         min_batch=cfg.async_min_batch)
             for update in range(1, cfg.num_updates + 1):
                 if cfg.anneal_lr:
                     frac = 1.0 - (update - 1.0) / cfg.num_updates
                     optimizer.param_groups[0]["lr"] = frac * cfg.learning_rate
-                episodes: list[dict[str, Any]] = []
+                kl_coef = ref_kl_coef_at(cfg, global_step)
                 t_rollout = time.time()
-                model.eval()
-                for t in range(T):
-                    global_step += N
-                    for k, buf in buf_obs.items():
-                        buf[t] = next_obs[k]
-                    buf_masks[t] = next_mask
-                    buf_dones[t] = next_done
-                    with torch.no_grad():
-                        action, logprob, _, value = model.get_action_and_value(next_obs, next_mask)
-                    buf_values[t] = value
-                    buf_actions[t] = action
-                    buf_logprobs[t] = logprob
-                    obs_np, rew_np, done_np, mask_np, infos = envs.step(action.cpu().numpy())
-                    buf_rewards[t] = torch.as_tensor(rew_np, device=device)
-                    next_obs = obs_to_tensors(obs_np, device)
-                    next_mask = torch.as_tensor(mask_np, device=device)
-                    next_done = torch.as_tensor(done_np, dtype=torch.float32, device=device)
-                    episodes.extend(info["episode"] for info in infos if "episode" in info)
-
+                rollout_model.eval()
+                episodes = collector.collect()
+                global_step += N * T
                 rollout_s = time.time() - t_rollout
+
                 t_update = time.time()
-                with torch.no_grad():
-                    next_value = model(next_obs)[1]
-                    advantages = torch.zeros_like(buf_rewards)
-                    lastgaelam = torch.zeros(N, device=device)
-                    for t in reversed(range(T)):
-                        if t == T - 1:
-                            nonterminal, nextvalues = 1.0 - next_done, next_value
-                        else:
-                            nonterminal, nextvalues = 1.0 - buf_dones[t + 1], buf_values[t + 1]
-                        delta = (buf_rewards[t] + cfg.gamma * nextvalues * nonterminal
-                                 - buf_values[t])
-                        lastgaelam = delta + cfg.gamma * cfg.gae_lambda * nonterminal * lastgaelam
-                        advantages[t] = lastgaelam
-                    returns = advantages + buf_values
-
-                b_obs = {k: v.reshape(T * N, *v.shape[2:]) for k, v in buf_obs.items()}
-                b_masks = buf_masks.reshape(T * N, ACTION_DIM)
-                b_actions = buf_actions.reshape(-1)
-                b_logprobs = buf_logprobs.reshape(-1)
-                b_adv = advantages.reshape(-1)
-                b_returns = returns.reshape(-1)
-                b_values = buf_values.reshape(-1)
-
-                model.train()
-                clipfracs: list[float] = []
-                stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0}
-                idx = np.arange(cfg.batch_size)
-                for _epoch in range(cfg.update_epochs):
-                    mb_rng.shuffle(idx)
-                    for start in range(0, cfg.batch_size, cfg.minibatch_size):
-                        mb = torch.as_tensor(idx[start:start + cfg.minibatch_size], device=device)
-                        _, newlogprob, entropy, newvalue = model.get_action_and_value(
-                            {k: v[mb] for k, v in b_obs.items()}, b_masks[mb], b_actions[mb])
-                        logratio = newlogprob - b_logprobs[mb]
-                        ratio = logratio.exp()
-                        with torch.no_grad():
-                            approx_kl = ((ratio - 1) - logratio).mean()
-                            clipped = (ratio - 1.0).abs() > cfg.clip_coef
-                            clipfracs.append(clipped.float().mean().item())
-                        mb_adv = b_adv[mb]
-                        if cfg.norm_adv and len(mb) > 1:
-                            mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
-                        pg_loss = torch.max(
-                            -mb_adv * ratio,
-                            -mb_adv * torch.clamp(ratio, 1 - cfg.clip_coef, 1 + cfg.clip_coef),
-                        ).mean()
-                        if cfg.clip_vloss:
-                            v_unclipped = (newvalue - b_returns[mb]) ** 2
-                            v_clipped = b_values[mb] + torch.clamp(
-                                newvalue - b_values[mb], -cfg.clip_coef, cfg.clip_coef)
-                            v_max = torch.max(v_unclipped, (v_clipped - b_returns[mb]) ** 2)
-                            v_loss = 0.5 * v_max.mean()
-                        else:
-                            v_loss = 0.5 * ((newvalue - b_returns[mb]) ** 2).mean()
-                        ent = entropy.mean()
-                        loss = pg_loss - cfg.ent_coef * ent + cfg.vf_coef * v_loss
-                        optimizer.zero_grad()
-                        loss.backward()
-                        nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
-                        optimizer.step()
-                        stats = {"policy_loss": pg_loss.item(), "value_loss": v_loss.item(),
-                                 "entropy": ent.item(), "approx_kl": approx_kl.item()}
-                    if cfg.target_kl is not None and stats["approx_kl"] > cfg.target_kl:
-                        break
-
-                y_pred, y_true = b_values.cpu().numpy(), b_returns.cpu().numpy()
-                var_y = np.var(y_true)
-                explained = (float("nan") if var_y == 0
-                             else float(1 - np.var(y_true - y_pred) / var_y))
+                stats = ppo_update(cfg, model, optimizer, buf, collector, device, mb_rng,
+                                   ref_model, kl_coef)
+                sync_weights(rollout_model, model)
                 elapsed = time.time() - t0
                 row = {
                     "update": update,
@@ -252,15 +511,11 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
                     "rollout_s": round(rollout_s, 3),
                     "update_s": round(time.time() - t_update, 3),
                     "lr": optimizer.param_groups[0]["lr"],
-                    "episodes": len(episodes),
-                    "ep_return_mean": _mean(e["r"] for e in episodes),
-                    "ep_len_mean": _mean(e["l"] for e in episodes),
-                    "ep_blinds_mean": _mean(e["blinds_cleared"] for e in episodes),
-                    "ep_ante_mean": _mean(e["ante"] for e in episodes),
-                    "win_rate": _mean(float(e["won"]) for e in episodes),
+                    **episode_stats(episodes),
                     **stats,
-                    "clipfrac": float(np.mean(clipfracs)) if clipfracs else 0.0,
-                    "explained_variance": explained,
+                    "rollout_steps_per_s": round(N * T / max(rollout_s, 1e-9), 2),
+                    "card_play_frac": card_play_fraction(buf.actions),
+                    "ref_kl_coef": kl_coef,
                 }
                 writer.writerow(row)
                 log_file.flush()
@@ -272,13 +527,122 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
     return {
         "run_dir": str(run_dir),
         "device": str(device),
+        "rollout_device": str(rollout_device),
         "params": count_parameters(model),
         "updates": cfg.num_updates,
         "global_step": global_step,
         "elapsed_s": elapsed,
         "env_steps_per_s": global_step / elapsed,
         "updates_per_s": cfg.num_updates / elapsed,
+        "init_report": init_report,
         "last": row,
+    }
+
+
+def ppo_update(cfg: PPOConfig, model: nn.Module, optimizer, buf: RolloutBuffer,
+               collector: RolloutCollector, device: torch.device, mb_rng: np.random.Generator,
+               ref_model: nn.Module | None, kl_coef: float) -> dict[str, float]:
+    """GAE over the buffer (bootstrapped from each env's next obs), then
+    ``update_epochs`` epochs of clipped PPO on shuffled minibatches."""
+    T, N = buf.actions.shape
+    rewards = torch.as_tensor(buf.rewards, device=device)
+    dones = torch.as_tensor(buf.dones, device=device)
+    values = torch.as_tensor(buf.values, device=device)
+    with torch.no_grad():
+        model.eval()
+        next_value = model(obs_to_tensors(collector.next_obs, device))[1]
+        next_done = torch.as_tensor(collector.next_done, device=device)
+        advantages = torch.zeros_like(rewards)
+        lastgaelam = torch.zeros(N, device=device)
+        for t in reversed(range(T)):
+            if t == T - 1:
+                nonterminal, nextvalues = 1.0 - next_done, next_value
+            else:
+                nonterminal, nextvalues = 1.0 - dones[t + 1], values[t + 1]
+            delta = rewards[t] + cfg.gamma * nextvalues * nonterminal - values[t]
+            lastgaelam = delta + cfg.gamma * cfg.gae_lambda * nonterminal * lastgaelam
+            advantages[t] = lastgaelam
+        returns = advantages + values
+
+    b_obs = {k: torch.as_tensor(v.reshape(T * N, *v.shape[2:]), device=device)
+             for k, v in buf.obs.items()}
+    b_masks = torch.as_tensor(buf.masks.reshape(T * N, ACTION_DIM), device=device)
+    b_actions = torch.as_tensor(buf.actions.reshape(-1), device=device)
+    b_logprobs = torch.as_tensor(buf.logprobs.reshape(-1), device=device)
+    b_adv = advantages.reshape(-1)
+    b_returns = returns.reshape(-1)
+    b_values = values.reshape(-1)
+    b_kl_rows = ref_kl_rows(b_masks, cfg.ref_kl_scope) if ref_model is not None else None
+
+    model.train()
+    clipfracs: list[float] = []
+    stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0}
+    kl_sum, kl_n = 0.0, 0
+    batch = T * N
+    idx = np.arange(batch)
+    for _epoch in range(cfg.update_epochs):
+        mb_rng.shuffle(idx)
+        for start in range(0, batch, cfg.minibatch_size):
+            mb = torch.as_tensor(idx[start:start + cfg.minibatch_size], device=device)
+            mb_obs = {k: v[mb] for k, v in b_obs.items()}
+            mb_mask = b_masks[mb]
+            logits, newvalue = model(mb_obs)
+            logp = masked_log_probs(logits, mb_mask)
+            newlogprob = logp.gather(1, b_actions[mb][:, None]).squeeze(1)
+            entropy = masked_entropy(logp, mb_mask)
+            logratio = newlogprob - b_logprobs[mb]
+            ratio = logratio.exp()
+            with torch.no_grad():
+                approx_kl = ((ratio - 1) - logratio).mean()
+                clipped = (ratio - 1.0).abs() > cfg.clip_coef
+                clipfracs.append(clipped.float().mean().item())
+            mb_adv = b_adv[mb]
+            if cfg.norm_adv and len(mb) > 1:
+                mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
+            pg_loss = torch.max(
+                -mb_adv * ratio,
+                -mb_adv * torch.clamp(ratio, 1 - cfg.clip_coef, 1 + cfg.clip_coef),
+            ).mean()
+            if cfg.clip_vloss:
+                v_unclipped = (newvalue - b_returns[mb]) ** 2
+                v_clipped = b_values[mb] + torch.clamp(
+                    newvalue - b_values[mb], -cfg.clip_coef, cfg.clip_coef)
+                v_max = torch.max(v_unclipped, (v_clipped - b_returns[mb]) ** 2)
+                v_loss = 0.5 * v_max.mean()
+            else:
+                v_loss = 0.5 * ((newvalue - b_returns[mb]) ** 2).mean()
+            ent = entropy.mean()
+            loss = pg_loss - cfg.ent_coef * ent + cfg.vf_coef * v_loss
+            if ref_model is not None:
+                rows = b_kl_rows[mb]
+                n_rows = int(rows.sum().item())
+                if n_rows:
+                    with torch.no_grad():
+                        ref_logits = ref_model({k: v[rows] for k, v in mb_obs.items()})[0]
+                        ref_logp = masked_log_probs(ref_logits, mb_mask[rows])
+                    kl = masked_kl(logp[rows], ref_logp, mb_mask[rows]).mean()
+                    if kl_coef > 0:
+                        loss = loss + kl_coef * kl
+                    kl_sum += kl.item() * n_rows
+                    kl_n += n_rows
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            optimizer.step()
+            stats = {"policy_loss": pg_loss.item(), "value_loss": v_loss.item(),
+                     "entropy": ent.item(), "approx_kl": approx_kl.item()}
+        if cfg.target_kl is not None and stats["approx_kl"] > cfg.target_kl:
+            break
+
+    y_pred, y_true = b_values.cpu().numpy(), b_returns.cpu().numpy()
+    var_y = np.var(y_true)
+    explained = float("nan") if var_y == 0 else float(1 - np.var(y_true - y_pred) / var_y)
+    return {
+        **stats,
+        "clipfrac": float(np.mean(clipfracs)) if clipfracs else 0.0,
+        "explained_variance": explained,
+        # Mean over every in-scope state seen in this update's minibatches.
+        "ref_kl": kl_sum / kl_n if kl_n else float("nan"),
     }
 
 

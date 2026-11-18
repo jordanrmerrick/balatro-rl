@@ -6,6 +6,10 @@ Examples::
     uv run --extra rl python scripts/train_rl.py --name greedy_8env --num-envs 8 \
         --total-timesteps 2000000
     uv run --extra rl python scripts/train_rl.py --round-policy balatro.search:SomePolicy
+    uv run --extra rl python scripts/train_rl.py --name fast --num-envs 64 --vec-env async \
+        --num-workers 12 --deck '' --round-policy balatro.search.baselines:GreedyDiscardPolicy
+    uv run --extra rl python scripts/train_rl.py --round-mode agent --init-checkpoint bc.pt \
+        --ref-checkpoint bc.pt --ref-kl-coef 0.1 --ref-kl-anneal-steps 2000000
 """
 
 from __future__ import annotations
@@ -14,9 +18,35 @@ import argparse
 import json
 import sys
 from dataclasses import fields
+from typing import Any
 
 from balatro.rl.env import EnvSpec
 from balatro.rl.ppo import PPOConfig, train
+
+# CLI options forwarded to EnvSpec only if this EnvSpec has a matching field
+# (they come from the rl_cardplay lane): option dest -> (candidate EnvSpec field
+# names, default). Setting a non-default value without the field is an error.
+OPTIONAL_ENV_FIELDS: dict[str, tuple[tuple[str, ...], Any]] = {
+    "round_mode": (("round_mode",), "policy"),
+    "hand_progress_reward": (("hand_progress_reward", "hand_progress"), 0.0),
+    "ante_bonus_reward": (("ante_bonus_reward", "ante_bonus"), 0.0),
+}
+
+
+def optional_env_kwargs(a: argparse.Namespace, spec_cls=EnvSpec) -> dict[str, Any]:
+    names = {f.name for f in fields(spec_cls)}
+    out: dict[str, Any] = {}
+    for dest, (candidates, default) in OPTIONAL_ENV_FIELDS.items():
+        value = getattr(a, dest)
+        name = next((n for n in candidates if n in names), None)
+        if name is not None:
+            out[name] = value
+        elif value != default:
+            flag = "--" + dest.replace("_", "-")
+            raise SystemExit(f"{flag} {value!r}: this EnvSpec has no field "
+                             f"{' or '.join(candidates)} (it comes with the rl_cardplay lane); "
+                             f"only the default {default!r} is supported here")
+    return out
 
 
 def smoke_config(cfg: PPOConfig) -> PPOConfig:
@@ -42,7 +72,16 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--num-workers", type=int, default=None,
                    help="worker processes for subproc envs (default: one per env); "
                         "fewer workers than envs packs several envs per process")
-    p.add_argument("--vec-env", choices=("subproc", "sync"), default="subproc")
+    p.add_argument("--rollout-device", default="cpu",
+                   help="device for policy inference during rollouts (weights synced after "
+                        "every update); --device is the update device")
+    p.add_argument("--vec-env", choices=("subproc", "sync", "async"), default="subproc",
+                   help="async: act on whichever envs are ready (EnvPool-style)")
+    p.add_argument("--async-deterministic", action="store_true",
+                   help="async: one fixed batch per worker; reproducible for a given seed and "
+                        "--num-workers (identical to lockstep with --num-workers 1)")
+    p.add_argument("--async-min-batch", type=int, default=1,
+                   help="async: wait until this many envs are ready before acting")
     p.add_argument("--num-steps", type=int, default=128)
     p.add_argument("--total-timesteps", type=int, default=1_000_000)
     p.add_argument("--lr", type=float, default=2.5e-4)
@@ -63,18 +102,41 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--blind-reward", type=float, default=1.0)
     p.add_argument("--win-reward", type=float, default=10.0)
     p.add_argument("--game-over-reward", type=float, default=-1.0)
+    p.add_argument("--round-mode", choices=("policy", "agent"), default="policy",
+                   help="policy: rounds played by --round-policy; agent: the agent plays cards")
+    p.add_argument("--hand-progress-reward", type=float, default=0.0,
+                   help="RewardConfig.hand_progress: coef x change in min(score/target, 1)")
+    p.add_argument("--ante-bonus-reward", type=float, default=0.0,
+                   help="RewardConfig.ante_bonus: paid when an ante is completed")
+    p.add_argument("--init-checkpoint", default=None,
+                   help="initialise the model from this checkpoint (strict=False)")
+    p.add_argument("--ref-checkpoint", default=None,
+                   help="frozen reference policy for the KL penalty")
+    p.add_argument("--ref-kl-coef", type=float, default=0.0,
+                   help="initial coefficient C of C(t) * KL(pi || pi_ref)")
+    p.add_argument("--ref-kl-anneal-steps", type=int, default=0,
+                   help="C decays linearly to 0 over this many env steps (0: constant)")
+    p.add_argument("--ref-kl-scope", choices=("round", "all"), default="round",
+                   help="round: only states with a card-play slot unmasked")
     a = p.parse_args(argv)
+    if a.ref_kl_coef > 0 and not a.ref_checkpoint:
+        p.error("--ref-kl-coef needs --ref-checkpoint")
     env = EnvSpec(round_policy=a.round_policy, deck=a.deck, stake=a.stake,
                   max_episode_steps=a.max_episode_steps, clear_prob_fn=a.clear_prob_fn,
                   blind_cleared_reward=a.blind_reward, win_reward=a.win_reward,
-                  game_over_reward=a.game_over_reward)
+                  game_over_reward=a.game_over_reward, **optional_env_kwargs(a))
     cfg = PPOConfig(
-        run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device, num_envs=a.num_envs,
-        num_workers=a.num_workers, vec_env=a.vec_env, num_steps=a.num_steps, total_timesteps=a.total_timesteps,
+        run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device,
+        rollout_device=a.rollout_device, num_envs=a.num_envs, num_workers=a.num_workers,
+        vec_env=a.vec_env, async_deterministic=a.async_deterministic,
+        async_min_batch=a.async_min_batch, num_steps=a.num_steps,
+        total_timesteps=a.total_timesteps,
         learning_rate=a.lr, ent_coef=a.ent_coef, gamma=a.gamma,
         num_minibatches=a.num_minibatches, update_epochs=a.update_epochs,
         checkpoint_every=a.checkpoint_every, d_model=a.d_model, n_layers=a.n_layers,
-        n_heads=a.n_heads, ff_dim=a.ff_dim, env=env,
+        n_heads=a.n_heads, ff_dim=a.ff_dim, init_checkpoint=a.init_checkpoint,
+        ref_checkpoint=a.ref_checkpoint, ref_kl_coef=a.ref_kl_coef,
+        ref_kl_anneal_steps=a.ref_kl_anneal_steps, ref_kl_scope=a.ref_kl_scope, env=env,
     )
     if a.smoke:
         if a.name == "ppo":
