@@ -91,6 +91,8 @@ Known shared flag keys:
 - `last_tarot_or_planet`: set by core, read by The Fool.
 - `consumables_used`: a dict of counts by kind.
 - `blinds_skipped`, `last_cashout`, `hands_played_total`, `unused_discards_total` (set by core).
+- `played_this_ante`: `{"ante": n, "uids": set}` of card uids played this ante, updated after the boss's `on_hand_played` (The Pillar). `jokers_sold_total` (Verdant Leaf); core refreshes card debuffs after a joker is sold mid-round.
+- `HandResult.played` lists every played card in order (The Psychic).
 
 Base-value attributes that vouchers, decks and stakes change are listed in `Run.__init__`.
 

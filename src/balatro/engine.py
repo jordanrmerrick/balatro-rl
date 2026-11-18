@@ -299,9 +299,14 @@ def play_hand(run: Run, idx: tuple[int, ...]) -> dict[str, Any]:
     assert r is not None and r.hands_left > 0
     played = _take(run, idx)
     r.hands_left -= 1
+    pta = run.flags.get("played_this_ante")
+    if pta is None or pta["ante"] != run.ante:
+        pta = run.flags["played_this_ante"] = {"ante": run.ante, "uids": set()}
     boss = r.blind.boss
     if r.boss_active and boss is not None:
         boss.on_hand_played(run, played)
+    # Recorded after on_hand_played so The Pillar sees only earlier hands.
+    pta["uids"].update(c.uid for c in played)
     pre = evaluate_hand(played, run.rule_flags())
     run.hand_play_counts[pre.hand] += 1
     run.flags["hands_played_total"] = run.flags.get("hands_played_total", 0) + 1
@@ -457,7 +462,10 @@ def sell_joker(run: Run, i: int) -> None:
     if fn is not None and not j.debuffed:
         fn(run, j)
     run.remove_joker(j, destroyed=False)
+    run.flags["jokers_sold_total"] = run.flags.get("jokers_sold_total", 0) + 1
     run.emit("joker_sold", other=j)
+    if run.round is not None:
+        refresh_debuffs(run)
 
 
 def use_consumable(run: Run, i: int, targets: tuple[int, ...]) -> None:

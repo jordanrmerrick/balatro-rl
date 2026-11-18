@@ -65,6 +65,7 @@ class RuleFlags:
 class HandResult:
     hand: HandType
     scoring: list[Card]  # cards that score, in played order
+    played: list[Card] = field(default_factory=list)  # every played card, in order
     contains: dict[HandType, list[Card]] = field(default_factory=dict)
 
     def has(self, h: HandType) -> bool:
@@ -186,4 +187,4 @@ def evaluate_hand(played: list[Card], flags: RuleFlags = RuleFlags()) -> HandRes
     else:
         ids = {c.uid for c in base_scoring}
         scoring = [c for c in played if c.uid in ids or c.is_stone]
-    return HandResult(hand=hand, scoring=scoring, contains=contains)
+    return HandResult(hand=hand, scoring=scoring, played=list(played), contains=contains)
