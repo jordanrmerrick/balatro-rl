@@ -130,7 +130,8 @@ def test_rewards_clear_skip_and_win():
     assert mask[L.OFFSETS["select_blind"]] and not mask[L.OFFSETS["skip_blind"]]
     _, r, term, trunc, info = env.step(L.OFFSETS["select_blind"])
     assert r == 11.0 and term and not trunc
-    assert info["episode"] == {"r": 12.25, "l": 4, "ante": 2, "blinds_cleared": 2, "won": True}
+    assert info["episode"] == {"r": 12.25, "l": 4, "ante": 2, "blinds_cleared": 2, "won": True,
+                               "hands_played": 2}
     assert not info["action_mask"].any()
 
 
