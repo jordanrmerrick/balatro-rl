@@ -2,7 +2,7 @@
 
 import csv
 import importlib.util
-from dataclasses import dataclass, fields
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -53,45 +53,14 @@ def _has(name):
     return name in {f.name for f in fields(EnvSpec)}
 
 
-@pytest.mark.parametrize("flag,value,field_names", [
-    ("--round-mode", "agent", ("round_mode",)),
-    ("--hand-progress-reward", "0.5", ("hand_progress_reward", "hand_progress")),
-    ("--ante-bonus-reward", "2", ("ante_bonus_reward", "ante_bonus")),
-])
-def test_optional_env_fields_fail_clearly_when_envspec_lacks_them(script, capsys, flag, value,
-                                                                  field_names):
-    if any(_has(n) for n in field_names):
-        pytest.skip("EnvSpec already has the field (rl_cardplay merged)")
-    with pytest.raises(SystemExit, match=f"{flag} .*no field {field_names[0]}"):
-        script.parse_args([flag, value])
-
-
-def test_optional_env_fields_default_values_are_fine(script):
-    cfg = script.parse_args(["--round-mode", "policy", "--hand-progress-reward", "0",
-                             "--ante-bonus-reward", "0"])
-    assert isinstance(cfg.env, EnvSpec)
-
-
-def test_optional_env_fields_are_forwarded_when_envspec_has_them(script):
-    @dataclass
-    class NewSpec(EnvSpec):
-        round_mode: str = "policy"
-        hand_progress: float = 0.0
-        ante_bonus_reward: float = 0.0
-
-    p = script.argparse.Namespace(round_mode="agent", hand_progress_reward=0.25,
-                                  ante_bonus_reward=3.0)
-    kw = script.optional_env_kwargs(p, NewSpec)
-    assert kw == {"round_mode": "agent", "hand_progress": 0.25, "ante_bonus_reward": 3.0}
-    assert NewSpec(**kw).round_mode == "agent"
-    # Defaults on a spec without the fields: nothing forwarded, no error.
-    @dataclass
-    class OldSpec:
-        deck: str = ""
-
-    q = script.argparse.Namespace(round_mode="policy", hand_progress_reward=0.0,
-                                  ante_bonus_reward=0.0)
-    assert script.optional_env_kwargs(q, OldSpec) == {}
+def test_env_flags_reach_envspec(script):
+    cfg = script.parse_args(["--round-mode", "agent", "--hand-progress-reward", "0.25",
+                             "--ante-bonus-reward", "3", "--ante-bonus-scale", "ante"])
+    e = cfg.env
+    assert (e.round_mode, e.hand_progress_reward, e.ante_bonus_reward, e.ante_bonus_scale) == (
+        "agent", 0.25, 3.0, "ante")
+    assert e.max_episode_steps is None  # per-mode default in the env
+    assert script.parse_args(["--max-episode-steps", "77"]).env.max_episode_steps == 77
 
 
 def test_async_smoke_run(script, tmp_path):

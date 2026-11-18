@@ -33,7 +33,6 @@ from typing import Any
 
 import numpy as np
 
-from .. import actions as A
 from ..engine import legal_actions, new_run, step
 from ..registry import load_all_content
 from ..state import Phase, Run
@@ -391,42 +390,17 @@ def train_bc(cfg: BCConfig, ds: BCDataset) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- evaluation
 
-class _GreedyModelRoundPolicy:
-    """Plays ``Phase.ROUND`` with a policy net: argmax of the masked logits over
-    the legal slots (card slots and anytime actions), engine action via the
-    slot's candidates (``default_target_chooser`` when several share a slot).
-    Private stand-in for ``rl.policy_adapter.ModelRoundPolicy``."""
-
-    def __init__(self, model, vocab: Vocab, device: str = "cpu"):
-        self.model = model.eval()
-        self.vocab = vocab
-        self.device = device
-
-    def act(self, run: Run) -> A.Action:
-        import torch
-
-        assert run.phase is Phase.ROUND
-        legal = legal_actions(run)
-        mask, cands = L.build_mask(legal)
-        if not mask.any():
-            return legal[0]
-        obs = {k: torch.as_tensor(v, device=self.device)[None]
-               for k, v in encode(run, self.vocab).items()}
-        with torch.no_grad():
-            logits = masked_logits(self.model, obs, torch.as_tensor(mask, device=self.device)[None])
-        slot = int(logits[0].argmax())
-        c = cands[slot]
-        return c[0] if len(c) == 1 else L.default_target_chooser(run, c)
-
-
-def load_round_policy(checkpoint: str | Path, device: str = "cpu") -> _GreedyModelRoundPolicy:
+def load_round_policy(checkpoint: str | Path, device: str = "cpu"):
+    """A checkpoint as a greedy round player over card slots (the actions BC
+    trains on), via the shared ``policy_adapter.ModelRoundPolicy``."""
+    from .policy_adapter import ModelRoundPolicy
     from .ppo import load_policy
 
     model, payload = load_policy(checkpoint, device=device)
-    return _GreedyModelRoundPolicy(model, Vocab(payload["vocab"]), device)
+    return ModelRoundPolicy.from_model(model, Vocab(payload["vocab"]), device=device)
 
 
-_EVAL_POLICY: _GreedyModelRoundPolicy | None = None
+_EVAL_POLICY = None
 
 
 def _eval_init(checkpoint: str, device: str) -> None:

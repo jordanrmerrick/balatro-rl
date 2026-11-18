@@ -18,35 +18,9 @@ import argparse
 import json
 import sys
 from dataclasses import fields
-from typing import Any
 
 from balatro.rl.env import EnvSpec
 from balatro.rl.ppo import PPOConfig, train
-
-# CLI options forwarded to EnvSpec only if this EnvSpec has a matching field
-# (they come from the rl_cardplay lane): option dest -> (candidate EnvSpec field
-# names, default). Setting a non-default value without the field is an error.
-OPTIONAL_ENV_FIELDS: dict[str, tuple[tuple[str, ...], Any]] = {
-    "round_mode": (("round_mode",), "policy"),
-    "hand_progress_reward": (("hand_progress_reward", "hand_progress"), 0.0),
-    "ante_bonus_reward": (("ante_bonus_reward", "ante_bonus"), 0.0),
-}
-
-
-def optional_env_kwargs(a: argparse.Namespace, spec_cls=EnvSpec) -> dict[str, Any]:
-    names = {f.name for f in fields(spec_cls)}
-    out: dict[str, Any] = {}
-    for dest, (candidates, default) in OPTIONAL_ENV_FIELDS.items():
-        value = getattr(a, dest)
-        name = next((n for n in candidates if n in names), None)
-        if name is not None:
-            out[name] = value
-        elif value != default:
-            flag = "--" + dest.replace("_", "-")
-            raise SystemExit(f"{flag} {value!r}: this EnvSpec has no field "
-                             f"{' or '.join(candidates)} (it comes with the rl_cardplay lane); "
-                             f"only the default {default!r} is supported here")
-    return out
 
 
 def smoke_config(cfg: PPOConfig) -> PPOConfig:
@@ -103,7 +77,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--clear-prob-fn", default=None, help="'module:function' (run) -> float")
     p.add_argument("--deck", default="b_red")
     p.add_argument("--stake", type=int, default=1)
-    p.add_argument("--max-episode-steps", type=int, default=1000)
+    p.add_argument("--max-episode-steps", type=int, default=None,
+                   help="episode cap (default: 1000 in policy mode, 5000 in agent mode)")
     p.add_argument("--blind-reward", type=float, default=1.0)
     p.add_argument("--win-reward", type=float, default=10.0)
     p.add_argument("--game-over-reward", type=float, default=-1.0)
@@ -113,6 +88,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                    help="RewardConfig.hand_progress: coef x change in min(score/target, 1)")
     p.add_argument("--ante-bonus-reward", type=float, default=0.0,
                    help="RewardConfig.ante_bonus: paid when an ante is completed")
+    p.add_argument("--ante-bonus-scale", choices=("constant", "ante"), default="constant",
+                   help="constant: ante_bonus each ante; ante: ante_bonus x the ante beaten")
     p.add_argument("--init-checkpoint", default=None,
                    help="initialise the model from this checkpoint (strict=False)")
     p.add_argument("--ref-checkpoint", default=None,
@@ -129,7 +106,9 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     env = EnvSpec(round_policy=a.round_policy, deck=a.deck, stake=a.stake,
                   max_episode_steps=a.max_episode_steps, clear_prob_fn=a.clear_prob_fn,
                   blind_cleared_reward=a.blind_reward, win_reward=a.win_reward,
-                  game_over_reward=a.game_over_reward, **optional_env_kwargs(a))
+                  game_over_reward=a.game_over_reward, round_mode=a.round_mode,
+                  hand_progress_reward=a.hand_progress_reward,
+                  ante_bonus_reward=a.ante_bonus_reward, ante_bonus_scale=a.ante_bonus_scale)
     cfg = PPOConfig(
         run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device,
         rollout_device=a.rollout_device, num_envs=a.num_envs, num_workers=a.num_workers,

@@ -38,6 +38,8 @@ GAME_CHARTS = [
     ("ep_ante_mean", "Ante reached per episode", "ante"),
     ("win_rate", "Win rate", None),
     ("ep_return_mean", "Episode return", None),
+    ("@ante5plus", "Share of games reaching ante 5+", None),
+    ("@ante8plus", "Share of games reaching ante 8+", None),
 ]
 PPO_CHARTS = [
     ("policy_loss", "Policy loss"),
@@ -46,7 +48,18 @@ PPO_CHARTS = [
     ("approx_kl", "Approx. KL"),
     ("clipfrac", "Clip fraction"),
     ("explained_variance", "Explained variance"),
+    ("ref_kl", "KL to reference policy"),
+    ("card_play_frac", "Card-play share of steps"),
+    ("rollout_steps_per_s", "Rollout steps/s"),
 ]
+
+# Derived columns: share of finished games whose final ante was >= k, from the
+# ep_ante_1..ep_ante_8 / ep_ante_9plus histogram (logs from before it existed
+# have no data for these).
+DERIVED = {
+    "@ante5plus": ["ep_ante_5", "ep_ante_6", "ep_ante_7", "ep_ante_8", "ep_ante_9plus"],
+    "@ante8plus": ["ep_ante_8", "ep_ante_9plus"],
+}
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +93,12 @@ def series(rows: list[dict], key: str, weight_key: str | None = None):
     """(x, y, weight) points; rows where no episode finished have empty y."""
     out = []
     for r in rows:
-        x, y = _num(r.get("global_step")), _num(r.get(key))
+        x = _num(r.get("global_step"))
+        if key in DERIVED:
+            vals = [_num(r.get(c)) for c in DERIVED[key]]
+            y = None if any(v is None for v in vals) else sum(vals)
+        else:
+            y = _num(r.get(key))
         if x is None or y is None:
             continue
         if weight_key is not None:
@@ -368,6 +386,8 @@ def render(runs: list[dict], refresh: int) -> str:
         for r, color in colored:
             raw = series(r["rows"], key, "episodes")
             rs.append((r["name"], color, raw, smooth(raw)))
+        if not any(raw for _, _, raw, _ in rs):
+            continue  # column absent in these logs (older runs)
         body.append(f'<div class="cell">{chart(label, rs, BASELINES.get(base, ()))}</div>')
     body.append("</div>")
     body.append('<div class="note">Dashed lines are the round players alone, with no shop and '
@@ -380,7 +400,9 @@ def render(runs: list[dict], refresh: int) -> str:
         for r, color in colored:
             raw = series(r["rows"], key)
             rs.append((r["name"], color, raw, smooth(raw, 0.04)))
-        log = key in ("value_loss", "approx_kl")
+        if not any(raw for _, _, raw, _ in rs):
+            continue
+        log = key in ("value_loss", "approx_kl", "ref_kl")
         body.append(f'<div class="cell">{chart(label + (" (log)" if log else ""), rs, ylog=log)}'
                     f"</div>")
     body.append("</div>")
