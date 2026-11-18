@@ -29,6 +29,13 @@ Rollout inference runs on ``rollout_device`` (default CPU: small batches are
 faster there) and updates on ``device``; the rollout copy of the weights is
 synced after every update.
 
+``overlap_update=True`` runs update ``u`` (on ``device``, in a thread) while
+rollout ``u+1`` is collected with the weights from before update ``u``. Rollout
+``u+1`` is then one update behind the weights that train on it (log column
+``policy_lag``). PPO ratios are always against the behaviour logprobs recorded
+at collection, so the clipped objective stays consistent; only the size of the
+starting ratio grows. Off by default.
+
 Optional reference-policy KL: with ``ref_checkpoint`` set, the loss adds
 ``C(t) * KL(pi || pi_ref)`` over legal actions, averaged over the minibatch
 states in scope (``ref_kl_scope="round"``: states whose mask has a card-play
@@ -43,6 +50,7 @@ import copy
 import csv
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,6 +84,11 @@ class PPOConfig:
     # "async" only (non-deterministic mode): act once this many envs are ready
     # (or every env that is still collecting, if fewer).
     async_min_batch: int = 1
+    # torch CPU threads while collecting rollouts (None: leave torch's default).
+    rollout_threads: int | None = None
+    # Run each update in a thread while the next rollout is collected with the
+    # previous weights (one update of policy lag; see module docstring).
+    overlap_update: bool = False
     num_steps: int = 128  # rollout length per env
     total_timesteps: int = 1_000_000
     learning_rate: float = 2.5e-4
@@ -163,7 +176,7 @@ LOG_FIELDS = ("update", "global_step", "elapsed_s", "env_steps_per_s", "rollout_
               "policy_loss", "value_loss", "entropy", "approx_kl", "clipfrac",
               "explained_variance",
               "rollout_steps_per_s", "episodes_won", *ANTE_BUCKETS, "card_play_frac",
-              "ref_kl", "ref_kl_coef")
+              "ref_kl", "ref_kl_coef", "policy_lag")
 
 
 # --------------------------------------------------------------------------- distributions
@@ -231,9 +244,11 @@ class RolloutPolicy:
                 value.float().cpu().numpy())
 
 
-def make_rollout_model(model: nn.Module, rollout_device: torch.device) -> nn.Module:
-    """``model`` itself if it already lives on ``rollout_device``, else a copy there."""
-    if next(model.parameters()).device == rollout_device:
+def make_rollout_model(model: nn.Module, rollout_device: torch.device,
+                       copy_always: bool = False) -> nn.Module:
+    """``model`` itself if it already lives on ``rollout_device`` (and
+    ``copy_always`` is false), else a copy there."""
+    if next(model.parameters()).device == rollout_device and not copy_always:
         return model
     return copy.deepcopy(model).to(rollout_device)
 
@@ -248,7 +263,9 @@ def sync_weights(dst: nn.Module, src: nn.Module) -> None:
 
 class RolloutBuffer:
     """``[T, N]`` numpy buffers. ``dones[t, i]`` is 1 when ``obs[t, i]`` starts
-    a new episode (the previous step of env ``i`` ended one)."""
+    a new episode (the previous step of env ``i`` ended one). ``next_obs`` /
+    ``next_done`` (``[N, ...]``) are each env's state after the rollout, for
+    bootstrapping."""
 
     def __init__(self, obs_space, num_steps: int, num_envs: int):
         T, N = num_steps, num_envs
@@ -260,11 +277,14 @@ class RolloutBuffer:
         self.rewards = np.zeros((T, N), dtype=np.float32)
         self.dones = np.zeros((T, N), dtype=np.float32)
         self.values = np.zeros((T, N), dtype=np.float32)
+        self.next_obs = {k: np.zeros((N, *sp.shape), dtype=sp.dtype)
+                         for k, sp in obs_space.spaces.items()}
+        self.next_done = np.zeros(N, dtype=np.float32)
 
 
 class RolloutCollector:
-    """Fills a :class:`RolloutBuffer` each call to :meth:`collect`, carrying each
-    env's state (next obs/mask/done) across updates."""
+    """Fills a :class:`RolloutBuffer` each call to :meth:`collect` (``buf`` by
+    default), carrying each env's state (next obs/mask/done) across updates."""
 
     def __init__(self, envs, policy: RolloutPolicy, buf: RolloutBuffer, seed: int,
                  deterministic: bool = False, min_batch: int = 1):
@@ -281,14 +301,18 @@ class RolloutCollector:
         self.next_done = np.zeros(self.N, dtype=np.float32)
         self.forward_batches: list[int] = []  # batch sizes of the last collect
 
-    def collect(self) -> list[dict[str, Any]]:
+    def collect(self, buf: RolloutBuffer | None = None) -> list[dict[str, Any]]:
         """One rollout of ``T`` steps per env. Returns the finished episodes'
         stats, ordered by (step index, env index)."""
+        self.buf = buf if buf is not None else self.buf
         self.forward_batches = []
         if self.is_async:
             episodes = self._collect_async()
         else:
             episodes = self._collect_lockstep()
+        for k, v in self.next_obs.items():
+            self.buf.next_obs[k][:] = v
+        self.buf.next_done[:] = self.next_done
         episodes.sort(key=lambda e: (e[0], e[1]))
         return [e[2] for e in episodes]
 
@@ -465,7 +489,9 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
               f"unexpected keys {init_report['unexpected_keys']}")
     model = model.to(device)
     ref_model = load_reference(cfg.ref_checkpoint, vocab, device) if cfg.ref_checkpoint else None
-    rollout_model = make_rollout_model(model, rollout_device)
+    # Overlap needs a separate rollout copy even on the same device: the
+    # rollout reads it while the update thread writes the trained weights.
+    rollout_model = make_rollout_model(model, rollout_device, copy_always=cfg.overlap_update)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
     (run_dir / "config.json").write_text(json.dumps(
         {**asdict(cfg), "device_resolved": str(device),
@@ -473,8 +499,27 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
          "vocab_size": len(vocab), "init_report": init_report}, indent=2))
 
     T, N = cfg.num_steps, cfg.num_envs
-    buf = RolloutBuffer(obs_space, T, N)
+    # Overlap: the update of buffer u runs while rollout u+1 fills the other one.
+    bufs = [RolloutBuffer(obs_space, T, N) for _ in range(2 if cfg.overlap_update else 1)]
     envs = make_vec_env(cfg)
+
+    def rollout(buf: RolloutBuffer) -> tuple[list[dict[str, Any]], float]:
+        t = time.time()
+        prev_threads = torch.get_num_threads()
+        if cfg.rollout_threads:
+            torch.set_num_threads(cfg.rollout_threads)
+        try:
+            rollout_model.eval()
+            episodes = collector.collect(buf)
+        finally:
+            if cfg.rollout_threads:
+                torch.set_num_threads(prev_threads)
+        return episodes, time.time() - t
+
+    def update_on(buf: RolloutBuffer, kl_coef: float) -> tuple[dict[str, float], float]:
+        t = time.time()
+        stats = ppo_update(cfg, model, optimizer, buf, device, mb_rng, ref_model, kl_coef)
+        return stats, time.time() - t
 
     with open(run_dir / "log.csv", "w", newline="") as log_file:
         writer = csv.DictWriter(log_file, fieldnames=LOG_FIELDS)
@@ -483,24 +528,30 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
         t0 = time.time()
         global_step = 0
         row: dict[str, Any] = {}
+        executor = ThreadPoolExecutor(max_workers=1) if cfg.overlap_update else None
         try:
-            collector = RolloutCollector(envs, RolloutPolicy(rollout_model, rollout_device), buf,
-                                         cfg.seed, deterministic=cfg.async_deterministic,
+            collector = RolloutCollector(envs, RolloutPolicy(rollout_model, rollout_device),
+                                         bufs[0], cfg.seed,
+                                         deterministic=cfg.async_deterministic,
                                          min_batch=cfg.async_min_batch)
+            pending = None  # overlap: the rollout collected during the previous update
             for update in range(1, cfg.num_updates + 1):
+                buf = bufs[(update - 1) % len(bufs)]
                 if cfg.anneal_lr:
                     frac = 1.0 - (update - 1.0) / cfg.num_updates
                     optimizer.param_groups[0]["lr"] = frac * cfg.learning_rate
                 kl_coef = ref_kl_coef_at(cfg, global_step)
-                t_rollout = time.time()
-                rollout_model.eval()
-                episodes = collector.collect()
+                episodes, rollout_s = pending if pending is not None else rollout(buf)
+                # Weights behind the policy that collected `buf`, in updates.
+                policy_lag = 1 if pending is not None else 0
                 global_step += N * T
-                rollout_s = time.time() - t_rollout
-
-                t_update = time.time()
-                stats = ppo_update(cfg, model, optimizer, buf, collector, device, mb_rng,
-                                   ref_model, kl_coef)
+                if executor is not None:
+                    future = executor.submit(update_on, buf, kl_coef)
+                    pending = (rollout(bufs[update % len(bufs)])
+                               if update < cfg.num_updates else None)
+                    stats, update_s = future.result()
+                else:
+                    stats, update_s = update_on(buf, kl_coef)
                 sync_weights(rollout_model, model)
                 elapsed = time.time() - t0
                 row = {
@@ -509,19 +560,22 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
                     "elapsed_s": round(elapsed, 3),
                     "env_steps_per_s": round(global_step / elapsed, 2),
                     "rollout_s": round(rollout_s, 3),
-                    "update_s": round(time.time() - t_update, 3),
+                    "update_s": round(update_s, 3),
                     "lr": optimizer.param_groups[0]["lr"],
                     **episode_stats(episodes),
                     **stats,
                     "rollout_steps_per_s": round(N * T / max(rollout_s, 1e-9), 2),
                     "card_play_frac": card_play_fraction(buf.actions),
                     "ref_kl_coef": kl_coef,
+                    "policy_lag": policy_lag,
                 }
                 writer.writerow(row)
                 log_file.flush()
                 if update % cfg.checkpoint_every == 0 or update == cfg.num_updates:
                     save_checkpoint(run_dir, model, optimizer, cfg, vocab, update, global_step)
         finally:
+            if executor is not None:
+                executor.shutdown(wait=True)
             envs.close()
     elapsed = time.time() - t0
     return {
@@ -540,7 +594,7 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
 
 
 def ppo_update(cfg: PPOConfig, model: nn.Module, optimizer, buf: RolloutBuffer,
-               collector: RolloutCollector, device: torch.device, mb_rng: np.random.Generator,
+               device: torch.device, mb_rng: np.random.Generator,
                ref_model: nn.Module | None, kl_coef: float) -> dict[str, float]:
     """GAE over the buffer (bootstrapped from each env's next obs), then
     ``update_epochs`` epochs of clipped PPO on shuffled minibatches."""
@@ -550,8 +604,8 @@ def ppo_update(cfg: PPOConfig, model: nn.Module, optimizer, buf: RolloutBuffer,
     values = torch.as_tensor(buf.values, device=device)
     with torch.no_grad():
         model.eval()
-        next_value = model(obs_to_tensors(collector.next_obs, device))[1]
-        next_done = torch.as_tensor(collector.next_done, device=device)
+        next_value = model(obs_to_tensors(buf.next_obs, device))[1]
+        next_done = torch.as_tensor(buf.next_done, device=device)
         advantages = torch.zeros_like(rewards)
         lastgaelam = torch.zeros(N, device=device)
         for t in reversed(range(T)):

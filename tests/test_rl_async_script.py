@@ -29,7 +29,9 @@ def test_new_flags_reach_the_config(script):
         "--vec-env", "async", "--num-workers", "12", "--async-deterministic",
         "--async-min-batch", "8", "--rollout-device", "cpu", "--device", "cpu",
         "--init-checkpoint", "a.pt", "--ref-checkpoint", "b.pt", "--ref-kl-coef", "0.2",
-        "--ref-kl-anneal-steps", "5000", "--ref-kl-scope", "all"])
+        "--ref-kl-anneal-steps", "5000", "--ref-kl-scope", "all", "--rollout-threads", "2",
+        "--overlap-update"])
+    assert (cfg.rollout_threads, cfg.overlap_update) == (2, True)
     assert (cfg.vec_env, cfg.num_workers, cfg.async_deterministic, cfg.async_min_batch) == (
         "async", 12, True, 8)
     assert (cfg.rollout_device, cfg.device) == ("cpu", "cpu")
@@ -39,6 +41,7 @@ def test_new_flags_reach_the_config(script):
     assert (d.vec_env, d.rollout_device, d.async_deterministic, d.ref_kl_scope) == (
         "subproc", "cpu", False, "round")
     assert d.init_checkpoint is None and d.ref_checkpoint is None and d.ref_kl_coef == 0.0
+    assert d.rollout_threads is None and d.overlap_update is False
 
 
 def test_ref_kl_coef_needs_ref_checkpoint(script):

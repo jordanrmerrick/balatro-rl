@@ -82,6 +82,11 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                         "--num-workers (identical to lockstep with --num-workers 1)")
     p.add_argument("--async-min-batch", type=int, default=1,
                    help="async: wait until this many envs are ready before acting")
+    p.add_argument("--rollout-threads", type=int, default=None,
+                   help="torch CPU threads during rollouts (default: torch's default)")
+    p.add_argument("--overlap-update", action="store_true",
+                   help="collect the next rollout with the previous weights while the update "
+                        "runs (one update of policy lag)")
     p.add_argument("--num-steps", type=int, default=128)
     p.add_argument("--total-timesteps", type=int, default=1_000_000)
     p.add_argument("--lr", type=float, default=2.5e-4)
@@ -129,7 +134,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
         run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device,
         rollout_device=a.rollout_device, num_envs=a.num_envs, num_workers=a.num_workers,
         vec_env=a.vec_env, async_deterministic=a.async_deterministic,
-        async_min_batch=a.async_min_batch, num_steps=a.num_steps,
+        async_min_batch=a.async_min_batch, rollout_threads=a.rollout_threads,
+        overlap_update=a.overlap_update, num_steps=a.num_steps,
         total_timesteps=a.total_timesteps,
         learning_rate=a.lr, ent_coef=a.ent_coef, gamma=a.gamma,
         num_minibatches=a.num_minibatches, update_epochs=a.update_epochs,

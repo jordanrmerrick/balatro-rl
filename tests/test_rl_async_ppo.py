@@ -296,3 +296,55 @@ def test_train_mps_update_cpu_rollout(tmp_path):
     assert summary["global_step"] == 64
     _model, payload = load_policy(tmp_path / "t" / "latest.pt")
     assert payload["config"]["rollout_device"] == "cpu"
+
+
+# --------------------------------------------------------------------------- overlap update
+
+
+def test_overlap_update_first_update_matches_serial_and_is_reproducible(tmp_path):
+    kw = {"total_timesteps": 96}
+    train(_tiny_cfg(tmp_path / "serial", **kw))
+    train(_tiny_cfg(tmp_path / "o1", overlap_update=True, **kw))
+    train(_tiny_cfg(tmp_path / "o2", overlap_update=True, **kw))
+    serial, o1, o2 = (_rows(tmp_path / n / "t") for n in ("serial", "o1", "o2"))
+    assert [r["policy_lag"] for r in serial] == ["0", "0", "0"]
+    assert [r["policy_lag"] for r in o1] == ["0", "1", "1"]
+    # Update 1 trains on the same first rollout; rollout 2 then differs (collected
+    # with the initial weights instead of the updated ones).
+    _same_rows(serial[:1], o1[:1])
+    assert serial[1]["policy_loss"] != o1[1]["policy_loss"]
+    _same_rows(o1, o2)
+    _same_weights(tmp_path / "o1" / "t" / "latest.pt", tmp_path / "o2" / "t" / "latest.pt")
+
+
+def test_overlap_update_runs_rollout_during_update(tmp_path, monkeypatch):
+    """With a slow update and a slow rollout (sleeps), overlapping saves about
+    one of them per update after the first."""
+    import time
+
+    from balatro.rl import ppo
+
+    real_update, real_collect = ppo.ppo_update, ppo.RolloutCollector.collect
+    delay = 0.4
+
+    def slow_update(*a, **k):
+        time.sleep(delay)
+        return real_update(*a, **k)
+
+    def slow_collect(self, *a, **k):
+        time.sleep(delay)
+        return real_collect(self, *a, **k)
+
+    monkeypatch.setattr(ppo, "ppo_update", slow_update)
+    monkeypatch.setattr(ppo.RolloutCollector, "collect", slow_collect)
+    serial = train(_tiny_cfg(tmp_path / "s", total_timesteps=96))
+    overlap = train(_tiny_cfg(tmp_path / "o", total_timesteps=96, overlap_update=True))
+    assert serial["global_step"] == overlap["global_step"] == 96
+    # 3 updates: serial ~ 6 delays, overlapped ~ 4 delays (+ the same real work).
+    assert overlap["elapsed_s"] < serial["elapsed_s"] - 1.5 * delay
+
+
+def test_rollout_threads_is_restored(tmp_path):
+    before = torch.get_num_threads()
+    train(_tiny_cfg(tmp_path, rollout_threads=1, total_timesteps=32))
+    assert torch.get_num_threads() == before
