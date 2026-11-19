@@ -33,6 +33,7 @@ from .layout import (
     MAX_SHOP_PACKS,
     MAX_SHOP_VOUCHERS,
 )
+from .strategy import STRATEGY_FEATURE_NAMES, strategy_features
 
 MAX_OWNED_VOUCHERS = 32
 MAX_TAGS = 8
@@ -271,6 +272,9 @@ SCALAR_NAMES = tuple(
        "free_rerolls", "picks_left", "next_target", "round_num", "stake", "interest_cap",
        "discount", "boss_rerolls_left", "deck_size", "win_ante", "clear_prob",
        "clear_prob_present"]
+    # Strategy features (zeros unless the env enables them); kept last so older
+    # checkpoints load with zero-initialised weights for these inputs.
+    + [f"strategy_{n}" for n in STRATEGY_FEATURE_NAMES]
 )
 N_SCALARS = len(SCALAR_NAMES)
 
@@ -374,7 +378,7 @@ def hand_level_vector(run: Run) -> np.ndarray:
     return np.asarray(lv + pc, dtype=np.float32)
 
 
-def scalar_vector(run: Run, clear_prob: float | None) -> np.ndarray:
+def scalar_vector(run: Run, clear_prob: float | None, strategy: bool = False) -> np.ndarray:
     shop, pack = run.shop, run.pack
     b = run.current_blind
     if run.boss_rerolls < 0:
@@ -409,12 +413,14 @@ def scalar_vector(run: Run, clear_prob: float | None) -> np.ndarray:
             clear_prob if clear_prob is not None else 0.0,
             float(clear_prob is not None),
         ]
+        + (strategy_features(run) if strategy else [0.0] * len(STRATEGY_FEATURE_NAMES))
     )
     return np.asarray(vals, dtype=np.float32)
 
 
 def encode(run: Run, vocab: Vocab,
-           clear_prob_fn: Callable[[Run], float] | None = None) -> dict[str, np.ndarray]:
+           clear_prob_fn: Callable[[Run], float] | None = None,
+           strategy: bool = False) -> dict[str, np.ndarray]:
     obs = empty_observation()
     # The estimate is only defined for an upcoming or current blind.
     clear_prob = None
@@ -423,7 +429,7 @@ def encode(run: Run, vocab: Vocab,
         or (run.phase is Phase.BLIND_SELECT and run.current_blind is not None)
     ):
         clear_prob = float(clear_prob_fn(run))
-    obs["scalars"][:] = scalar_vector(run, clear_prob)
+    obs["scalars"][:] = scalar_vector(run, clear_prob, strategy)
     obs["deck"][:] = deck_summary(run)
     obs["hand_levels"][:] = hand_level_vector(run)
     _fill(obs, "joker", [(vocab.id(j.key), joker_features(run, j)) for j in run.jokers])

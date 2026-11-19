@@ -33,18 +33,23 @@ def _init(checkpoint: str) -> None:
     model, payload = load_policy(checkpoint, device="cpu")
     _STATE["model"] = model.eval()
     _STATE["vocab"] = payload["vocab"]
+    _STATE["env_cfg"] = payload.get("config", {}).get("env", {})
 
 
 def play(args: tuple[int, str, bool, int]) -> dict:
     import torch
 
+    from balatro import actions as A
     from balatro.cards import Enhancement
     from balatro.rl.env import BalatroMacroEnv
     from balatro.rl.strategy import CATEGORIES, joker_category
     from balatro.state import Phase
 
     seed, deck, greedy, max_steps = args
-    env = BalatroMacroEnv(round_mode="agent", deck=deck, max_episode_steps=max_steps)
+    ecfg = _STATE["env_cfg"]
+    env = BalatroMacroEnv(round_mode="agent", deck=deck, max_episode_steps=max_steps,
+                          allow_swap=bool(ecfg.get("allow_swap", False)),
+                          strategy_features=bool(ecfg.get("strategy_features", False)))
     if env.vocab.tokens != _STATE["vocab"]:
         raise SystemExit("checkpoint vocabulary does not match the registered content")
     gen = torch.Generator().manual_seed(seed)
@@ -57,10 +62,14 @@ def play(args: tuple[int, str, bool, int]) -> dict:
     done = False
     while not done:
         run = env.run
-        if run.phase is Phase.SHOP and prev_phase is not Phase.SHOP:
+        if run.phase is Phase.SHOP and prev_phase not in (Phase.SHOP, Phase.PACK):
             cats = Counter(joker_category(j.key) for j in run.jokers)
             shops.append({"ante": run.ante, "money": run.money,
-                          "jokers": {c: cats.get(c, 0) for c in CATEGORIES}})
+                          "jokers": {c: cats.get(c, 0) for c in CATEGORIES},
+                          "rerolls": 0, "free_rerolls_left": 0, "bought": [],
+                          "sold": [], "packs": 0, "money_leave": None,
+                          "reroll_spend": 0, "after_reroll_buys": 0,
+                          "slots_full": len(run.jokers) >= run.joker_slots})
             co = run.flags.get("last_cashout")
             if co is not None and run.round_num != seen_cashouts:
                 interest += co.get("interest", 0)
@@ -73,6 +82,31 @@ def play(args: tuple[int, str, bool, int]) -> dict:
         logits = logits.masked_fill(~mask, -1e9)
         a = int(logits.argmax(-1)) if greedy else int(
             torch.multinomial(torch.softmax(logits, -1), 1, generator=gen))
+        action = env.engine_action(a)
+        cur = shops[-1] if shops and run.phase in (Phase.SHOP, Phase.PACK) else None
+        swap = env._swaps.get(a)
+        if cur is not None and swap is not None:
+            cur.setdefault("swaps", []).append(
+                (run.jokers[swap[1]].key, run.shop.cards[swap[0]].key))
+            cur["sold"].append(run.jokers[swap[1]].key)
+            cur["bought"].append(run.shop.cards[swap[0]].key)
+        elif cur is not None:
+            if isinstance(action, A.Reroll):
+                cur["rerolls"] += 1
+                if run.shop.free_rerolls <= 0:
+                    cur["reroll_spend"] += run.shop.reroll_cost
+            elif isinstance(action, (A.BuyCard, A.BuyAndUse)):
+                it = run.shop.cards[action.index]
+                cur["bought"].append(it.key or "card")
+                if cur["rerolls"] > 0:
+                    cur["after_reroll_buys"] += 1
+            elif isinstance(action, A.BuyPack):
+                cur["packs"] += 1
+            elif isinstance(action, A.SellJoker):
+                cur["sold"].append(run.jokers[action.index].key)
+            elif isinstance(action, A.LeaveShop):
+                cur["money_leave"] = run.money
+                cur["free_rerolls_left"] = run.shop.free_rerolls
         obs, _, term, trunc, info = env.step(a)
         done = term or trunc
     run = env.run
@@ -103,6 +137,10 @@ def summarize(games: list[dict]) -> dict:
             by_ante_money[a].append(s["money"])
             by_ante_cat[a].update(s["jokers"])
             by_ante_n[a] += 1
+    shop_rows = [(g["won"], s) for g in games for s in g["shops"]]
+    reroll_by_ante: dict[int, list] = defaultdict(list)
+    for _, s in shop_rows:
+        reroll_by_ante[s["ante"]].append(s)
     won = [g for g in games if g["won"]]
     lost = [g for g in games if not g["won"]]
 
@@ -126,6 +164,22 @@ def summarize(games: list[dict]) -> dict:
                 "jokers_per_game": {c: round(by_ante_cat[a][c] / by_ante_n[a], 2)
                                     for c in CATEGORIES}}
             for a in sorted(by_ante_n)},
+        "shop_by_ante": {
+            a: {"shops": len(v),
+                "rerolls_per_shop": mean([s["rerolls"] for s in v]),
+                "share_shops_with_reroll": mean([float(s["rerolls"] > 0) for s in v]),
+                "reroll_spend_per_shop": mean([s["reroll_spend"] for s in v]),
+                "buys_per_shop": mean([len(s["bought"]) for s in v]),
+                "packs_per_shop": mean([s["packs"] for s in v]),
+                "sells_per_shop": mean([len(s["sold"]) for s in v]),
+                "swaps_per_shop": mean([len(s.get("swaps", [])) for s in v]),
+                "money_enter": mean([s["money"] for s in v]),
+                "money_leave": mean([s["money_leave"] for s in v if s["money_leave"] is not None]),
+                "share_slots_full": mean([float(s["slots_full"]) for s in v]),
+                "unused_free_rerolls": mean([s["free_rerolls_left"] for s in v])}
+            for a, v in sorted(reroll_by_ante.items())},
+        "rerolls_per_shop_won_vs_lost": (mean([s["rerolls"] for w, s in shop_rows if w]),
+                                         mean([s["rerolls"] for w, s in shop_rows if not w])),
         "final_categories_won": {c: mean([g["final_categories"][c] for g in won])
                                  for c in CATEGORIES},
         "final_categories_lost": {c: mean([g["final_categories"][c] for g in lost])

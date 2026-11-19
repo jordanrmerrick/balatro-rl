@@ -79,7 +79,8 @@ def test_checkpoint_policy_plays_full_no_shop_game(checkpoint):
         else:
             step(run, drive_step(run))
     assert rounds >= 1 and run.phase is Phase.GAME_OVER
-    assert policy.kinds == {"PlayHand", "Discard"}
+    # An untrained model may never discard; it must at least play legal hands.
+    assert "PlayHand" in policy.kinds and policy.kinds <= {"PlayHand", "Discard"}
     res = play_no_shop_run(ModelRoundPolicy(checkpoint), seed=0)
     assert res.ante == run.ante and res.decisions > 0 and not res.won
     assert _same_result(res, play_no_shop_run(ModelRoundPolicy(checkpoint), seed=0))

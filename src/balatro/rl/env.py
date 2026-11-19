@@ -58,6 +58,10 @@ class RewardConfig:
     hand_progress: float = 0.0
     ante_bonus: float = 0.0
     ante_bonus_scale: str = "constant"
+    # Potential-based strategy shaping (``rl.strategy.potential``): each step adds
+    # ``shaping * (shaping_gamma * phi(s') - phi(s))``, ``phi(terminal) = 0``.
+    shaping: float = 0.0
+    shaping_gamma: float = 0.99
 
     def __post_init__(self):
         if self.ante_bonus_scale not in ANTE_BONUS_SCALES:
@@ -89,6 +93,8 @@ class BalatroMacroEnv(gym.Env):
         max_round_actions: int = 500,
         clear_prob_fn: Callable[[Run], float] | None = None,
         target_chooser: L.TargetChooser | None = None,
+        allow_swap: bool = False,
+        strategy_features: bool = False,
     ):
         super().__init__()
         if round_mode not in ROUND_MODES:
@@ -106,6 +112,9 @@ class BalatroMacroEnv(gym.Env):
         self.max_round_actions = max_round_actions
         self.clear_prob_fn = clear_prob_fn
         self.target_chooser = target_chooser or L.default_target_chooser
+        self.allow_swap = allow_swap
+        self.strategy_features = strategy_features
+        self._swaps: dict[int, tuple[int, int]] = {}
         self.vocab = Vocab.from_registries()
         self.observation_space = observation_space(self.vocab)
         self.action_space = spaces.Discrete(L.ACTION_DIM)
@@ -127,9 +136,12 @@ class BalatroMacroEnv(gym.Env):
         self.blinds_cleared = 0
         self.hands_played = 0
         self.episode_return = 0.0
+        self.shop_counts = {"rerolls": 0, "sells": 0, "swaps": 0, "swap_failed": 0}
+        self.shaping_return = 0.0
         self._truncate = False
         reward = self._advance()
         self.episode_return += reward
+        self._phi = self._potential()
         return self._obs(), self._info()
 
     def step(self, action: int):
@@ -138,15 +150,30 @@ class BalatroMacroEnv(gym.Env):
         if not (0 <= a < L.ACTION_DIM) or not self._mask[a]:
             raise ValueError(f"action slot {a} ({L.slot_name(a) if 0 <= a < L.ACTION_DIM else '?'})"
                              f" is masked in phase {self.run.phase}")
-        engine_action = self.engine_action(a)
-        if self.run.phase is Phase.ROUND:
-            reward = self._round_step(engine_action, validate=False)
-        else:
+        swap = self._swaps.get(a)
+        if swap is not None:
             reward = 0.0
-            step(self.run, engine_action, validate=False)
-            if isinstance(engine_action, A.SkipBlind):
-                reward += self.reward_cfg.blind_skipped
+            self._do_swap(*swap)
+        else:
+            engine_action = self.engine_action(a)
+            if isinstance(engine_action, A.Reroll):
+                self.shop_counts["rerolls"] += 1
+            elif isinstance(engine_action, A.SellJoker):
+                self.shop_counts["sells"] += 1
+            if self.run.phase is Phase.ROUND:
+                reward = self._round_step(engine_action, validate=False)
+            else:
+                reward = 0.0
+                step(self.run, engine_action, validate=False)
+                if isinstance(engine_action, A.SkipBlind):
+                    reward += self.reward_cfg.blind_skipped
         reward += self._advance()
+        if self.reward_cfg.shaping:
+            phi = self._potential()
+            shaped = self.reward_cfg.shaping * (self.reward_cfg.shaping_gamma * phi - self._phi)
+            self._phi = phi
+            self.shaping_return += shaped
+            reward += shaped
         self.steps += 1
         self.episode_return += reward
         terminated = self.run.phase in (Phase.WON, Phase.GAME_OVER)
@@ -160,6 +187,8 @@ class BalatroMacroEnv(gym.Env):
                 "blinds_cleared": self.blinds_cleared,
                 "won": bool(self.run.won),
                 "hands_played": self.hands_played,
+                **self.shop_counts,
+                "shaping": self.shaping_return,
             }
         return self._obs(), float(reward), terminated, truncated, info
 
@@ -168,7 +197,11 @@ class BalatroMacroEnv(gym.Env):
 
     # ------------------------------------------------------------------ helpers
     def engine_action(self, slot: int) -> A.Action:
-        """The engine action a legal slot stands for in the current state."""
+        """The engine action a legal slot stands for in the current state.
+        Swap slots are env macros (see :meth:`_do_swap`) and return the
+        ``SellJoker`` they start with."""
+        if slot in self._swaps:
+            return A.SellJoker(self._swaps[slot][1])
         cands = self._cands[slot]
         if len(cands) == 1:
             return cands[0]
@@ -177,7 +210,61 @@ class BalatroMacroEnv(gym.Env):
 
     def _obs(self) -> dict[str, np.ndarray]:
         assert self.run is not None
-        return encode(self.run, self.vocab, self.clear_prob_fn)
+        return encode(self.run, self.vocab, self.clear_prob_fn, self.strategy_features)
+
+    def _potential(self) -> float:
+        if not self.reward_cfg.shaping:
+            return 0.0
+        from .strategy import potential
+
+        assert self.run is not None
+        return potential(self.run)
+
+    # ------------------------------------------------------------------ swaps
+    def _swap_candidates(self) -> dict[int, tuple[int, int]]:
+        """Swap slots that are legal now: shop joker i affordable once owned
+        joker j is sold, with a joker slot free after the sale. Only offered
+        when buying i directly is not possible (slots full), so a swap is a
+        replacement, never a disguised sell."""
+        run = self.run
+        assert run is not None
+        if not self.allow_swap or run.phase is not Phase.SHOP or run.shop is None:
+            return {}
+        from ..cards import Edition
+        from ..shop import items as I
+
+        out: dict[int, tuple[int, int]] = {}
+        for i, item in enumerate(run.shop.cards[:L.MAX_SHOP_CARDS]):
+            if item.kind != "joker" or item.edition is Edition.NEGATIVE:
+                continue
+            if len(run.jokers) < run.joker_slots:
+                continue  # room already: buy directly
+            cost = I.price(run, item)
+            for j, inst in enumerate(run.jokers[:L.MAX_JOKERS]):
+                if inst.eternal:
+                    continue
+                slots_after = run.joker_slots - (1 if inst.edition is Edition.NEGATIVE else 0)
+                if not inst.debuffed:
+                    slots_after -= inst.defn.joker_slots_delta(run, inst)
+                if len(run.jokers) - 1 >= slots_after:
+                    continue
+                if run.money + run.joker_sell_value(inst) - cost < run.debt_limit:
+                    continue
+                s = L.swap_slot(i, j)
+                if s is not None:
+                    out[s] = (i, j)
+        return out
+
+    def _do_swap(self, i: int, j: int) -> None:
+        run = self.run
+        assert run is not None
+        step(run, A.SellJoker(j), validate=False)
+        self.shop_counts["sells"] += 1
+        if A.BuyCard(i) in legal_actions(run):
+            step(run, A.BuyCard(i), validate=False)
+            self.shop_counts["swaps"] += 1
+        else:  # a sell hook changed the shop or money: the swap stops after the sale
+            self.shop_counts["swap_failed"] += 1
 
     def _info(self) -> dict[str, Any]:
         run = self.run
@@ -212,9 +299,13 @@ class BalatroMacroEnv(gym.Env):
             if run.phase in (Phase.WON, Phase.GAME_OVER):
                 reward += self._terminal_reward()
                 self._mask, self._cands = np.zeros(L.ACTION_DIM, dtype=bool), {}
+                self._swaps = {}
                 return reward
             legal = legal_actions(run)
             self._mask, self._cands = L.build_mask(legal)
+            self._swaps = self._swap_candidates()
+            for s in self._swaps:
+                self._mask[s] = True
             if run.phase is Phase.ROUND:
                 if self._mask[_CARD_SLOTS].any():
                     return reward
@@ -328,13 +419,18 @@ class EnvSpec:
     hand_progress_reward: float = 0.0
     ante_bonus_reward: float = 0.0
     ante_bonus_scale: str = "constant"
+    shaping: float = 0.0
+    shaping_gamma: float = 0.99
+    allow_swap: bool = False
+    strategy_features: bool = False
 
     def reward_config(self) -> RewardConfig:
         return RewardConfig(
             blind_cleared=self.blind_cleared_reward, win=self.win_reward,
             game_over=self.game_over_reward, blind_skipped=self.blind_skipped_reward,
             hand_progress=self.hand_progress_reward, ante_bonus=self.ante_bonus_reward,
-            ante_bonus_scale=self.ante_bonus_scale)
+            ante_bonus_scale=self.ante_bonus_scale, shaping=self.shaping,
+            shaping_gamma=self.shaping_gamma)
 
     def build(self) -> BalatroMacroEnv:
         return BalatroMacroEnv(
@@ -345,6 +441,8 @@ class EnvSpec:
             stake=self.stake,
             max_episode_steps=self.max_episode_steps,
             clear_prob_fn=_import_object(self.clear_prob_fn) if self.clear_prob_fn else None,
+            allow_swap=self.allow_swap,
+            strategy_features=self.strategy_features,
         )
 
 

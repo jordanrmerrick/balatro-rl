@@ -176,7 +176,8 @@ LOG_FIELDS = ("update", "global_step", "elapsed_s", "env_steps_per_s", "rollout_
               "policy_loss", "value_loss", "entropy", "approx_kl", "clipfrac",
               "explained_variance",
               "rollout_steps_per_s", "episodes_won", *ANTE_BUCKETS, "card_play_frac",
-              "ref_kl", "ref_kl_coef", "policy_lag")
+              "ref_kl", "ref_kl_coef", "policy_lag",
+              "ep_rerolls_mean", "ep_sells_mean", "ep_swaps_mean", "ep_shaping_mean")
 
 
 # --------------------------------------------------------------------------- distributions
@@ -407,14 +408,35 @@ def check_vocab(payload: dict[str, Any], vocab: list[str], what: str) -> None:
         f"trained with different registered content and cannot be used with this env.")
 
 
+def widen_inputs(state: dict[str, torch.Tensor], own: dict[str, torch.Tensor]) -> list[str]:
+    """Adapt 2-D weights whose *input* dimension grew (new observation features
+    appended at the end, e.g. strategy scalars): copy the old columns and zero
+    the new ones, so the loaded model computes exactly what it did before until
+    training uses the new inputs. Changes ``state`` in place; returns the keys."""
+    widened = []
+    for k, v in list(state.items()):
+        if k not in own:
+            continue
+        o = own[k]
+        if (v.dim() == 2 and o.dim() == 2 and v.shape[0] == o.shape[0]
+                and v.shape[1] < o.shape[1]):
+            w = torch.zeros_like(o)
+            w[:, :v.shape[1]] = v
+            state[k] = w
+            widened.append(k)
+    return widened
+
+
 def init_from_checkpoint(model: nn.Module, path: str | Path, vocab: list[str]) -> dict[str, list]:
     """Load ``path``'s weights into ``model`` with ``strict=False``. Fails on a
-    vocab mismatch or on tensors whose shapes differ; returns the missing and
-    unexpected keys."""
+    vocab mismatch or on tensors whose shapes differ (other than inputs widened
+    by appended features, see :func:`widen_inputs`); returns the missing,
+    unexpected and widened keys."""
     payload = _load_payload(path)
     check_vocab(payload, vocab, f"--init-checkpoint {path}")
-    state = payload["model"]
+    state = dict(payload["model"])
     own = model.state_dict()
+    widened = widen_inputs(state, own)
     bad = [f"{k}: checkpoint {tuple(v.shape)} vs model {tuple(own[k].shape)}"
            for k, v in state.items() if k in own and tuple(v.shape) != tuple(own[k].shape)]
     if bad:
@@ -423,7 +445,8 @@ def init_from_checkpoint(model: nn.Module, path: str | Path, vocab: list[str]) -
         raise ValueError(f"--init-checkpoint {path}: {len(bad)} tensor shape(s) differ "
                          f"(checkpoint architecture {arch}): " + "; ".join(bad[:5]))
     res = model.load_state_dict(state, strict=False)
-    return {"missing_keys": list(res.missing_keys), "unexpected_keys": list(res.unexpected_keys)}
+    return {"missing_keys": list(res.missing_keys), "unexpected_keys": list(res.unexpected_keys),
+            "widened_keys": widened}
 
 
 def load_reference(path: str | Path, vocab: list[str], device: torch.device) -> BalatroPolicy:
@@ -449,6 +472,10 @@ def episode_stats(episodes: list[dict[str, Any]]) -> dict[str, float]:
         "ep_ante_mean": _mean(e["ante"] for e in episodes),
         "win_rate": _mean(float(e["won"]) for e in episodes),
         "episodes_won": sum(1 for e in episodes if e["won"]),
+        "ep_rerolls_mean": _mean(e.get("rerolls", float("nan")) for e in episodes),
+        "ep_sells_mean": _mean(e.get("sells", float("nan")) for e in episodes),
+        "ep_swaps_mean": _mean(e.get("swaps", float("nan")) for e in episodes),
+        "ep_shaping_mean": _mean(e.get("shaping", float("nan")) for e in episodes),
     }
     counts = np.zeros(len(ANTE_BUCKETS))
     for e in episodes:
@@ -723,5 +750,11 @@ def load_policy(path: str | Path, device: str = "cpu") -> tuple[BalatroPolicy, d
     c = payload["config"]
     model = BalatroPolicy(len(payload["vocab"]), d_model=c["d_model"], n_layers=c["n_layers"],
                           n_heads=c["n_heads"], ff_dim=c["ff_dim"])
-    model.load_state_dict(payload["model"])
+    state = dict(payload["model"])
+    widen_inputs(state, model.state_dict())
+    # Checkpoints from before a head was added (e.g. the swap head) keep that
+    # head's fresh initialisation; everything they do have must load.
+    res = model.load_state_dict(state, strict=False)
+    if res.unexpected_keys or any(not k.startswith("swap_") for k in res.missing_keys):
+        raise RuntimeError(f"{path}: missing {res.missing_keys}, unexpected {res.unexpected_keys}")
     return model.to(device), payload

@@ -48,7 +48,7 @@ ENTITY_HEADS: dict[str, tuple[str, ...]] = {
     "consumable": ("sell_consumable", "use_consumable"),
 }
 _GROUP_SOURCE = {g: (etype, k) for etype, gs in ENTITY_HEADS.items() for k, g in enumerate(gs)}
-assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) | set(L.CARD_GROUPS) == {
+assert set(_GROUP_SOURCE) | set(L.GLOBAL_GROUPS) | set(L.CARD_GROUPS) | set(L.PAIR_GROUPS) == {
     g for g, _ in L.SLOT_GROUPS}
 
 MASK_VALUE = -1e8
@@ -95,6 +95,10 @@ class BalatroPolicy(nn.Module):
                                         nn.Linear(d_model, 1))
         # Card-play head (see module docstring).
         self.card_head = nn.Linear(d_model, len(L.CARD_GROUPS))
+        # Swap head: bilinear score of (shop card i, owned joker j) tokens.
+        self.swap_q = nn.Linear(d_model, 32)
+        self.swap_k = nn.Linear(d_model, 32)
+        self.swap_bias = nn.Linear(d_model, 1)
         self.card_cls_bias = nn.Linear(d_model, len(L.CARD_GROUPS))
         self.subset_size_bias = nn.Parameter(torch.zeros(len(L.CARD_GROUPS), L.MAX_SELECT))
         member = torch.as_tensor(L.subset_membership())
@@ -154,6 +158,12 @@ class BalatroPolicy(nn.Module):
         pair_scores = self._pair_scores(ent["hand_card"]) if self.card_pair_dim else None
         parts = []
         for group, n in L.SLOT_GROUPS:
+            if group in L.PAIR_GROUPS:
+                q = self.swap_q(ent["shop_card"])  # [B, S, 32]
+                kk = self.swap_k(ent["joker"])  # [B, J, 32]
+                pair = q @ kk.transpose(1, 2) / 32 ** 0.5 + self.swap_bias(cls)[:, :, None]
+                parts.append(pair.reshape(pair.shape[0], -1))
+                continue
             if group in L.CARD_GROUPS:
                 k = L.CARD_GROUPS.index(group)
                 subset = card_scores[..., k] @ self.subset_member.T  # [B, n_subsets]

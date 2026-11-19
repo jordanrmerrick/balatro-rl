@@ -40,6 +40,10 @@ GAME_CHARTS = [
     ("ep_return_mean", "Episode return", None),
     ("@ante5plus", "Share of games reaching ante 5+", None),
     ("@ante8plus", "Share of games reaching ante 8+", None),
+    ("ep_rerolls_mean", "Shop rerolls per game", None),
+    ("ep_sells_mean", "Jokers sold per game (incl. swaps)", None),
+    ("ep_swaps_mean", "Joker swaps per game", None),
+    ("ep_shaping_mean", "Shaping reward per game", None),
 ]
 PPO_CHARTS = [
     ("policy_loss", "Policy loss"),

@@ -76,7 +76,8 @@ def test_entity_logits_come_from_their_tokens():
     l1, _ = model(obs)
     l2, _ = model(obs2)
     changed = torch.nonzero((l1 - l2).abs().sum(0) > 1e-6).flatten().tolist()
-    assert changed == [L.OFFSETS["buy_card"] + 2, L.OFFSETS["buy_and_use"] + 2]
+    swaps = [L.swap_slot(2, j) for j in range(L.MAX_JOKERS)]  # pairs with shop card 2
+    assert changed == [L.OFFSETS["buy_card"] + 2, L.OFFSETS["buy_and_use"] + 2, *swaps]
 
 
 def test_forward_backward_updates_all_parameters():

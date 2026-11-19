@@ -15,7 +15,8 @@ from balatro.rl.obs import Vocab, encode  # noqa: E402
 def test_subset_slots():
     assert len(L.SUBSETS) == 637 and L.SUBSETS[0] == (0,) and L.SUBSETS[-1] == (5, 6, 7, 8, 9)
     assert L.OFFSETS["play_subset"] + 637 == L.OFFSETS["discard_subset"]
-    assert L.ACTION_DIM == L.OFFSETS["discard_subset"] + 637
+    assert L.OFFSETS["swap_joker"] == L.OFFSETS["discard_subset"] + 637
+    assert L.ACTION_DIM == L.OFFSETS["swap_joker"] + L.MAX_SHOP_CARDS * L.MAX_JOKERS
     for cards in [(0,), (2, 4), (0, 1, 2, 3, 4), (9,)]:
         k = L.SUBSET_INDEX[cards]
         assert L.slot_of(A.PlayHand(cards)) == L.OFFSETS["play_subset"] + k

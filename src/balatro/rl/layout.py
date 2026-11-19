@@ -58,8 +58,13 @@ SLOT_GROUPS: tuple[tuple[str, int], ...] = (
     # the strategic slot indices above stay stable.
     ("play_subset", len(SUBSETS)),
     ("discard_subset", len(SUBSETS)),
+    # Swap (env macro, not an engine action): sell owned joker j, then buy shop
+    # card i, as one decision. Slot index i * MAX_JOKERS + j. Only unmasked when
+    # the env allows swaps (BalatroMacroEnv(allow_swap=True)).
+    ("swap_joker", MAX_SHOP_CARDS * MAX_JOKERS),
 )
 CARD_GROUPS = ("play_subset", "discard_subset")
+PAIR_GROUPS = ("swap_joker",)
 GLOBAL_GROUPS = ("select_blind", "skip_blind", "reroll_boss", "reroll", "leave_shop", "skip_pack")
 
 OFFSETS: dict[str, int] = {}
@@ -125,6 +130,20 @@ def slot_of(action: A.Action) -> int | None:
             return _indexed("sell_consumable", i)
         case A.UseConsumable(index=i):
             return _indexed("use_consumable", i)
+    return None
+
+
+def swap_slot(shop_index: int, joker_index: int) -> int | None:
+    if 0 <= shop_index < MAX_SHOP_CARDS and 0 <= joker_index < MAX_JOKERS:
+        return OFFSETS["swap_joker"] + shop_index * MAX_JOKERS + joker_index
+    return None
+
+
+def swap_of(slot: int) -> tuple[int, int] | None:
+    """(shop index, joker index) of a swap slot, or None for other slots."""
+    k = slot - OFFSETS["swap_joker"]
+    if 0 <= k < MAX_SHOP_CARDS * MAX_JOKERS:
+        return divmod(k, MAX_JOKERS)
     return None
 
 

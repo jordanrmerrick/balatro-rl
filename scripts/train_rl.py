@@ -88,6 +88,13 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                    help="RewardConfig.hand_progress: coef x change in min(score/target, 1)")
     p.add_argument("--ante-bonus-reward", type=float, default=0.0,
                    help="RewardConfig.ante_bonus: paid when an ante is completed")
+    p.add_argument("--shaping", type=float, default=0.0,
+                   help="scale of potential-based strategy shaping (rl.strategy.potential); "
+                        "1.0 = the 'moderate' weights")
+    p.add_argument("--allow-swap", action="store_true",
+                   help="offer one-step 'replace owned joker j with shop joker i' actions")
+    p.add_argument("--strategy-features", action="store_true",
+                   help="fill the strategy scalars (joker category counts, money vs cap, ...)")
     p.add_argument("--ante-bonus-scale", choices=("constant", "ante"), default="constant",
                    help="constant: ante_bonus each ante; ante: ante_bonus x the ante beaten")
     p.add_argument("--init-checkpoint", default=None,
@@ -108,7 +115,9 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                   blind_cleared_reward=a.blind_reward, win_reward=a.win_reward,
                   game_over_reward=a.game_over_reward, round_mode=a.round_mode,
                   hand_progress_reward=a.hand_progress_reward,
-                  ante_bonus_reward=a.ante_bonus_reward, ante_bonus_scale=a.ante_bonus_scale)
+                  ante_bonus_reward=a.ante_bonus_reward, ante_bonus_scale=a.ante_bonus_scale,
+                  shaping=a.shaping, shaping_gamma=a.gamma, allow_swap=a.allow_swap,
+                  strategy_features=a.strategy_features)
     cfg = PPOConfig(
         run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device,
         rollout_device=a.rollout_device, num_envs=a.num_envs, num_workers=a.num_workers,

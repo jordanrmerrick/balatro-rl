@@ -225,11 +225,12 @@ def test_episode_stats_ante_histogram_and_wins():
 
 
 def test_card_play_fraction_counts_card_slots():
-    play0, disc_last = L.OFFSETS["play_subset"], L.ACTION_DIM - 1
+    play0, disc_last = L.OFFSETS["play_subset"], L.OFFSETS["discard_subset"] + len(L.SUBSETS) - 1
     acts = np.array([[L.OFFSETS["select_blind"], play0], [disc_last, L.OFFSETS["leave_shop"]]])
     assert card_play_fraction(acts) == 0.5
     assert card_play_fraction(np.array([L.OFFSETS["discard_subset"]])) == 1.0
     assert card_play_fraction(np.arange(L.OFFSETS["play_subset"])) == 0.0
+    assert card_play_fraction(np.array([L.OFFSETS["swap_joker"]])) == 0.0
 
 
 def test_masked_helpers_match_model_get_action_and_value():
