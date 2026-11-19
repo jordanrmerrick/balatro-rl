@@ -114,6 +114,11 @@ class BalatroPolicy(nn.Module):
             ii, jj = zip(*CARD_PAIRS)
             self.register_buffer("pair_i", torch.tensor(ii), persistent=False)
             self.register_buffer("pair_j", torch.tensor(jj), persistent=False)
+        # Swaps start rare (logit ~-3 vs ~0 for other actions); a checkpoint
+        # without the swap head keeps this initialisation.
+        nn.init.normal_(self.swap_q.weight, std=0.01)
+        nn.init.zeros_(self.swap_bias.weight)
+        nn.init.constant_(self.swap_bias.bias, -3.0)
         nn.init.normal_(self.cls, std=0.02)
         for head in [self.global_head, *self.entity_heads.values(), self.card_head,
                      self.card_cls_bias]:
