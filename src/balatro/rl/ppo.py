@@ -101,6 +101,9 @@ class PPOConfig:
     clip_coef: float = 0.2
     clip_vloss: bool = True
     ent_coef: float = 0.01
+    # Entropy bonus on strategic (non-card-play) states; None = ent_coef. Lets
+    # the shop explore (rerolls, swaps) without making card play noisier.
+    ent_coef_strategic: float | None = None
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     target_kl: float | None = None
@@ -693,7 +696,14 @@ def ppo_update(cfg: PPOConfig, model: nn.Module, optimizer, buf: RolloutBuffer,
             else:
                 v_loss = 0.5 * ((newvalue - b_returns[mb]) ** 2).mean()
             ent = entropy.mean()
-            loss = pg_loss - cfg.ent_coef * ent + cfg.vf_coef * v_loss
+            if cfg.ent_coef_strategic is None:
+                ent_term = cfg.ent_coef * ent
+            else:
+                card = mb_mask[:, torch.as_tensor(CARD_SLOTS, device=mb_mask.device)].any(1)
+                coef = torch.where(card, torch.full_like(entropy, cfg.ent_coef),
+                                   torch.full_like(entropy, cfg.ent_coef_strategic))
+                ent_term = (coef * entropy).mean()
+            loss = pg_loss - ent_term + cfg.vf_coef * v_loss
             if ref_model is not None:
                 rows = b_kl_rows[mb]
                 n_rows = int(rows.sum().item())

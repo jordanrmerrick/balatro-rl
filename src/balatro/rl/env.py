@@ -62,6 +62,7 @@ class RewardConfig:
     # ``shaping * (shaping_gamma * phi(s') - phi(s))``, ``phi(terminal) = 0``.
     shaping: float = 0.0
     shaping_gamma: float = 0.99
+    shaping_preset: str = "v1"
 
     def __post_init__(self):
         if self.ante_bonus_scale not in ANTE_BONUS_SCALES:
@@ -215,10 +216,10 @@ class BalatroMacroEnv(gym.Env):
     def _potential(self) -> float:
         if not self.reward_cfg.shaping:
             return 0.0
-        from .strategy import potential
+        from .strategy import SHAPING_PRESETS, potential
 
         assert self.run is not None
-        return potential(self.run)
+        return potential(self.run, SHAPING_PRESETS[self.reward_cfg.shaping_preset])
 
     # ------------------------------------------------------------------ swaps
     def _swap_candidates(self) -> dict[int, tuple[int, int]]:
@@ -421,6 +422,7 @@ class EnvSpec:
     ante_bonus_scale: str = "constant"
     shaping: float = 0.0
     shaping_gamma: float = 0.99
+    shaping_preset: str = "v1"
     allow_swap: bool = False
     strategy_features: bool = False
 
@@ -430,7 +432,7 @@ class EnvSpec:
             game_over=self.game_over_reward, blind_skipped=self.blind_skipped_reward,
             hand_progress=self.hand_progress_reward, ante_bonus=self.ante_bonus_reward,
             ante_bonus_scale=self.ante_bonus_scale, shaping=self.shaping,
-            shaping_gamma=self.shaping_gamma)
+            shaping_gamma=self.shaping_gamma, shaping_preset=self.shaping_preset)
 
     def build(self) -> BalatroMacroEnv:
         return BalatroMacroEnv(

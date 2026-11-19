@@ -91,6 +91,11 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--shaping", type=float, default=0.0,
                    help="scale of potential-based strategy shaping (rl.strategy.potential); "
                         "1.0 = the 'moderate' weights")
+    p.add_argument("--shaping-preset", choices=("v1", "v2"), default="v1",
+                   help="v1: moderate; v2: stronger economy (economy jokers x2, excess money "
+                        "over the interest cap counts against early)")
+    p.add_argument("--ent-coef-strategic", type=float, default=None,
+                   help="entropy bonus on non-card-play states (default: --ent-coef)")
     p.add_argument("--allow-swap", action="store_true",
                    help="offer one-step 'replace owned joker j with shop joker i' actions")
     p.add_argument("--strategy-features", action="store_true",
@@ -116,7 +121,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                   game_over_reward=a.game_over_reward, round_mode=a.round_mode,
                   hand_progress_reward=a.hand_progress_reward,
                   ante_bonus_reward=a.ante_bonus_reward, ante_bonus_scale=a.ante_bonus_scale,
-                  shaping=a.shaping, shaping_gamma=a.gamma, allow_swap=a.allow_swap,
+                  shaping=a.shaping, shaping_gamma=a.gamma, shaping_preset=a.shaping_preset,
+                  allow_swap=a.allow_swap,
                   strategy_features=a.strategy_features)
     cfg = PPOConfig(
         run_name=a.name, out_dir=a.out_dir, seed=a.seed, device=a.device,
@@ -125,7 +131,7 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
         async_min_batch=a.async_min_batch, rollout_threads=a.rollout_threads,
         overlap_update=a.overlap_update, num_steps=a.num_steps,
         total_timesteps=a.total_timesteps,
-        learning_rate=a.lr, ent_coef=a.ent_coef, gamma=a.gamma,
+        learning_rate=a.lr, ent_coef=a.ent_coef, ent_coef_strategic=a.ent_coef_strategic, gamma=a.gamma,
         num_minibatches=a.num_minibatches, update_epochs=a.update_epochs,
         checkpoint_every=a.checkpoint_every, d_model=a.d_model, n_layers=a.n_layers,
         n_heads=a.n_heads, ff_dim=a.ff_dim, init_checkpoint=a.init_checkpoint,

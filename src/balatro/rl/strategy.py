@@ -70,6 +70,10 @@ class ShapingWeights:
     xmult_joker: float = 0.3
     max_xmult: int = 5
     xmult_ramp: tuple[int, int] = (4, 6)
+    # Money held above the interest cap, as a fraction of the cap (capped at 1),
+    # times this, in early antes only: negative values make unspent excess cost
+    # potential, nudging it into rerolls/jokers. 0 = off (preset v1).
+    excess_money_early: float = 0.0
 
 
 def late_weight(ante: int, ramp: tuple[int, int] = (4, 6)) -> float:
@@ -81,7 +85,8 @@ def category_counts(run) -> Counter:
     return Counter(joker_category(j.key) for j in run.jokers)
 
 
-def potential(run, w: ShapingWeights = ShapingWeights()) -> float:
+def potential(run, w: ShapingWeights | None = None) -> float:
+    w = w or SHAPING_PRESETS["v1"]
     from ..state import Phase
 
     if run.phase in (Phase.WON, Phase.GAME_OVER):
@@ -89,9 +94,20 @@ def potential(run, w: ShapingWeights = ShapingWeights()) -> float:
     late = late_weight(run.ante, w.xmult_ramp)
     cap = max(run.interest_cap, 1)
     cats = category_counts(run)
+    excess = min(max(run.money - cap, 0) / cap, 1.0)
     return (w.money_to_cap * min(max(run.money, 0), cap) / cap
             + w.economy_joker * min(cats["economy"], w.max_economy) * (1.0 - late)
-            + w.xmult_joker * min(cats["xmult"], w.max_xmult) * late)
+            + w.xmult_joker * min(cats["xmult"], w.max_xmult) * late
+            + w.excess_money_early * excess * (1.0 - late))
+
+
+SHAPING_PRESETS: dict[str, ShapingWeights] = {
+    # Moderate weights used in the first guided run.
+    "v1": ShapingWeights(),
+    # Stronger economy: economy jokers worth twice as much early, and money held
+    # beyond the interest cap counts against the position early (up to -0.25).
+    "v2": ShapingWeights(economy_joker=0.4, excess_money_early=-0.25),
+}
 
 
 # --------------------------------------------------------------------------- features

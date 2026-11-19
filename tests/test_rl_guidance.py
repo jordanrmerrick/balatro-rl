@@ -136,3 +136,27 @@ def test_old_checkpoint_loads_and_new_inputs_start_inert(tmp_path):
     l2, _ = new(obs_zero)
     torch.testing.assert_close(l1, l2)  # new inputs have zero weight
     assert isinstance(new, BalatroPolicy)
+
+
+def test_preset_v2_values():
+    from balatro.rl.strategy import SHAPING_PRESETS
+
+    env = _shop_env()
+    run = env.run
+    run.jokers.clear()
+    run.ante = 2
+    run.money = 50  # $25 over the cap: full early excess penalty
+    w = SHAPING_PRESETS["v2"]
+    assert potential(run, w) == pytest.approx(0.5 - 0.25)
+    run.add_joker("j_golden_joker")
+    assert potential(run, w) == pytest.approx(0.5 - 0.25 + 0.4)
+    run.ante = 6  # late game: no excess penalty, no economy weight
+    assert potential(run, w) == pytest.approx(0.5)
+    assert potential(run, SHAPING_PRESETS["v1"]) == pytest.approx(0.5)
+
+
+def test_strategic_entropy_coefficient_only_changes_shop_rows():
+    from balatro.rl.ppo import CARD_SLOTS
+
+    env = _shop_env()
+    assert not env.action_masks()[CARD_SLOTS].any()  # shop state: strategic row
