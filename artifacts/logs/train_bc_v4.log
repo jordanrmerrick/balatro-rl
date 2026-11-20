@@ -1,0 +1,81 @@
+built 725217 states in 349.2s: {"games": 20000, "states": 725217, "strategic_actions": 548181, "skipped_no_slot": 2642, "skipped_masked": 0, "replay_mismatches": 0}
+wrote data/bc_v4_20k.npz
+{"epoch": 0, "step": 0, "elapsed_s": 5.63, "lr": 0.0003, "train_loss": 6.169819474220276, "train_acc": 0.005615234375, "val_loss": 6.179494819756745, "val_acc": 0.005561889930198282, "val_play_acc": 0.0, "val_discard_acc": 0.014810974932424927, "val_kind_acc": 0.38755249033621625, "samples_per_s": 0.0}
+{"epoch": 1, "step": 2552, "elapsed_s": 154.78, "lr": 0.00029962569831448786, "train_loss": 4.989446279265218, "train_acc": 0.10128134284607813, "val_loss": 4.317451879535874, "val_acc": 0.17105592480324813, "val_play_acc": 0.2172741644585959, "val_discard_acc": 0.09419780057022253, "val_kind_acc": 0.7241858783614672, "samples_per_s": 4522.2}
+{"epoch": 2, "step": 5104, "elapsed_s": 307.69, "lr": 0.00029837443965009147, "train_loss": 3.957737137989488, "train_acc": 0.2511070734839637, "val_loss": 3.776804807822038, "val_acc": 0.2776912594899747, "val_play_acc": 0.3365545189374541, "val_discard_acc": 0.1798052356796386, "val_kind_acc": 0.7585722628549181, "samples_per_s": 4408.4}
+{"epoch": 3, "step": 7656, "elapsed_s": 458.21, "lr": 0.00029625123159206235, "train_loss": 3.524561964776656, "train_acc": 0.3232822949369278, "val_loss": 3.392355272590181, "val_acc": 0.3357851998108957, "val_play_acc": 0.4285364387343858, "val_discard_acc": 0.18154552523419853, "val_kind_acc": 0.7550960816485441, "samples_per_s": 4481.1}
+{"epoch": 4, "step": 10208, "elapsed_s": 606.35, "lr": 0.000293269215842922, "train_loss": 3.211772604343258, "train_acc": 0.3706434572837246, "val_loss": 3.1792758441037012, "val_acc": 0.37786089713284576, "val_play_acc": 0.4676805237024337, "val_discard_acc": 0.22849631576998555, "val_kind_acc": 0.7808754414750132, "samples_per_s": 4551.9}
+{"epoch": 5, "step": 12760, "elapsed_s": 754.69, "lr": 0.00028944684973837104, "train_loss": 3.0419347842302886, "train_acc": 0.3953962886825175, "val_loss": 3.036345556317449, "val_acc": 0.39888484106899524, "val_play_acc": 0.4868072409877313, "val_discard_acc": 0.25267523234716927, "val_kind_acc": 0.7882588503573514, "samples_per_s": 4548.5}
+{"epoch": 6, "step": 15312, "elapsed_s": 903.61, "lr": 0.00028480779200468654, "train_loss": 2.9309858545028957, "train_acc": 0.41298700901118784, "val_loss": 2.9524211259236863, "val_acc": 0.41120442726438444, "val_play_acc": 0.5070250050099084, "val_discard_acc": 0.2518606287258859, "val_kind_acc": 0.7890792291220556, "samples_per_s": 4531.4}
+{"epoch": 7, "step": 17864, "elapsed_s": 1058.32, "lr": 0.0002793807563218515, "train_loss": 2.8428917968484595, "train_acc": 0.4265367006531466, "val_loss": 2.872332368697575, "val_acc": 0.42266192052059287, "val_play_acc": 0.5168666919017613, "val_discard_acc": 0.26600510978635167, "val_kind_acc": 0.797811396312467, "samples_per_s": 4354.7}
+{"epoch": 8, "step": 20416, "elapsed_s": 1211.96, "lr": 0.00027319933359879617, "train_loss": 2.770820656569126, "train_acc": 0.43839344618620263, "val_loss": 2.8275991826126523, "val_acc": 0.428724380544509, "val_play_acc": 0.5165772305225891, "val_discard_acc": 0.2826304291479987, "val_kind_acc": 0.8067521343752607, "samples_per_s": 4387.2}
+{"epoch": 9, "step": 22968, "elapsed_s": 1366.62, "lr": 0.00026630178406078595, "train_loss": 2.710320743712731, "train_acc": 0.4480521170245171, "val_loss": 2.7863630645250383, "val_acc": 0.43288189326733223, "val_play_acc": 0.5369285921043843, "val_discard_acc": 0.2598585551893953, "val_kind_acc": 0.7989515837481577, "samples_per_s": 4364.7}
+{"epoch": 10, "step": 25520, "elapsed_s": 1517.14, "lr": 0.00025873080043584275, "train_loss": 2.6592080951730197, "train_acc": 0.455589247802308, "val_loss": 2.754141260557271, "val_acc": 0.4427542478934342, "val_play_acc": 0.5429182160272539, "val_discard_acc": 0.27618765505239384, "val_kind_acc": 0.8048889012486443, "samples_per_s": 4483.8}
+{"epoch": 11, "step": 28072, "elapsed_s": 1670.71, "lr": 0.0002505332437059685, "train_loss": 2.614921523841806, "train_acc": 0.46278503411148647, "val_loss": 2.728758431504674, "val_acc": 0.44909480241386024, "val_play_acc": 0.5365055331655941, "val_discard_acc": 0.3037360684267042, "val_kind_acc": 0.8081147974081593, "samples_per_s": 4391.8}
+{"epoch": 12, "step": 30624, "elapsed_s": 1823.37, "lr": 0.00024175985305875192, "train_loss": 2.5765750492723196, "train_acc": 0.46863534155111214, "val_loss": 2.719397449782489, "val_acc": 0.45361383798214633, "val_play_acc": 0.5420943644096101, "val_discard_acc": 0.3064760987892028, "val_kind_acc": 0.8131065936205123, "samples_per_s": 4414.0}
+{"epoch": 13, "step": 33176, "elapsed_s": 1975.64, "lr": 0.0002324649318346285, "train_loss": 2.5409494870349483, "train_acc": 0.4737065264143983, "val_loss": 2.684825494413451, "val_acc": 0.4534330765594149, "val_play_acc": 0.5522477789405713, "val_discard_acc": 0.28911023068093455, "val_kind_acc": 0.8105064100781445, "samples_per_s": 4426.6}
+{"epoch": 14, "step": 35728, "elapsed_s": 2130.67, "lr": 0.00022270601141363672, "train_loss": 2.5080645715262517, "train_acc": 0.47881291720942476, "val_loss": 2.6803059954674944, "val_acc": 0.45868906254345226, "val_play_acc": 0.5499766204270669, "val_discard_acc": 0.3068834005998445, "val_kind_acc": 0.8138991629355655, "samples_per_s": 4356.2}
+{"epoch": 15, "step": 38280, "elapsed_s": 2288.41, "lr": 0.0002125434951220629, "train_loss": 2.4779543201115444, "train_acc": 0.4829411953791449, "val_loss": 2.6674101634943073, "val_acc": 0.45332183876081095, "val_play_acc": 0.5444768542227962, "val_discard_acc": 0.3017365868108268, "val_kind_acc": 0.8179732473094358, "samples_per_s": 4281.1}
+{"epoch": 16, "step": 40832, "elapsed_s": 2441.12, "lr": 0.00020204028436303058, "train_loss": 2.449034143172891, "train_acc": 0.4873358140759438, "val_loss": 2.6636637032583983, "val_acc": 0.46612809032509245, "val_play_acc": 0.5676337645565674, "val_discard_acc": 0.2973303217684304, "val_kind_acc": 0.8151366834450346, "samples_per_s": 4413.4}
+{"epoch": 17, "step": 43384, "elapsed_s": 2594.24, "lr": 0.00019126138928511805, "train_loss": 2.419841764955666, "train_acc": 0.49151001302619474, "val_loss": 2.6207329315564905, "val_acc": 0.4650296170638783, "val_play_acc": 0.5645164881654828, "val_discard_acc": 0.29958899544562523, "val_kind_acc": 0.8177924858867043, "samples_per_s": 4416.4}
+{"epoch": 18, "step": 45936, "elapsed_s": 2747.95, "lr": 0.0001802735263987906, "train_loss": 2.393107114346105, "train_acc": 0.4960362712938486, "val_loss": 2.63431551554646, "val_acc": 0.4624433382463361, "val_play_acc": 0.5589499231814032, "val_discard_acc": 0.3019587514348132, "val_kind_acc": 0.8149281125726522, "samples_per_s": 4386.8}
+{"epoch": 19, "step": 48488, "elapsed_s": 2902.82, "lr": 0.00016914470563122064, "train_loss": 2.368474720316677, "train_acc": 0.4993379754140141, "val_loss": 2.6350234887329362, "val_acc": 0.4688812258405406, "val_play_acc": 0.5652067422235088, "val_discard_acc": 0.30869774502906655, "val_kind_acc": 0.8191551489196028, "samples_per_s": 4356.2}
+{"epoch": 20, "step": 51040, "elapsed_s": 3057.54, "lr": 0.0001579438093754401, "train_loss": 2.341606075351945, "train_acc": 0.5030300061686915, "val_loss": 2.6183911039797496, "val_acc": 0.46586390055340804, "val_play_acc": 0.5569904923070071, "val_discard_acc": 0.314325915503388, "val_kind_acc": 0.8153869684918935, "samples_per_s": 4353.5}
+{"epoch": 21, "step": 53592, "elapsed_s": 3216.2, "lr": 0.00014674016613932183, "train_loss": 2.31602437266317, "train_acc": 0.5068490844161708, "val_loss": 2.627926382751558, "val_acc": 0.46968769988041936, "val_play_acc": 0.5713522299659326, "val_discard_acc": 0.30062576369089494, "val_kind_acc": 0.8136627826135321, "samples_per_s": 4313.6}
+{"epoch": 22, "step": 56144, "elapsed_s": 3369.91, "lr": 0.00013560312143331106, "train_loss": 2.291814286745994, "train_acc": 0.5102334459412918, "val_loss": 2.632919472347739, "val_acc": 0.4646124753191134, "val_play_acc": 0.560820289016054, "val_discard_acc": 0.3046247269226497, "val_kind_acc": 0.8137323062376596, "samples_per_s": 4386.2}
+{"epoch": 23, "step": 58696, "elapsed_s": 3522.56, "lr": 0.00012460160855291814, "train_loss": 2.268081154092631, "train_acc": 0.5136468906274156, "val_loss": 2.619275132674702, "val_acc": 0.47100864873884146, "val_play_acc": 0.5700162543697536, "val_discard_acc": 0.3063650164772096, "val_kind_acc": 0.8168747740482216, "samples_per_s": 4413.0}
+{"epoch": 24, "step": 60033, "elapsed_s": 3604.64, "lr": 0.00011891490178392915, "train_loss": 2.2411044914506673, "train_acc": 0.5179184975691847, "val_loss": 2.6306615636552872, "val_acc": 0.4678105620289775, "val_play_acc": 0.5687470775533834, "val_discard_acc": 0.29995926981893584, "val_kind_acc": 0.8118551683862176, "samples_per_s": 4425.1}
+{
+  "run_dir": "runs/bc_v4",
+  "device": "mps",
+  "params": 792606,
+  "steps": 60033,
+  "elapsed_s": 3604.772484064102,
+  "stopped_early": true,
+  "best_val_loss": 2.6183911039797496,
+  "best_val_acc": 0.47100864873884146,
+  "first": {
+    "epoch": 0,
+    "step": 0,
+    "elapsed_s": 5.63,
+    "lr": 0.0003,
+    "train_loss": 6.169819474220276,
+    "train_acc": 0.005615234375,
+    "val_loss": 6.179494819756745,
+    "val_acc": 0.005561889930198282,
+    "val_play_acc": 0.0,
+    "val_discard_acc": 0.014810974932424927,
+    "val_kind_acc": 0.38755249033621625,
+    "samples_per_s": 0.0
+  },
+  "last": {
+    "epoch": 24,
+    "step": 60033,
+    "elapsed_s": 3604.64,
+    "lr": 0.00011891490178392915,
+    "train_loss": 2.2411044914506673,
+    "train_acc": 0.5179184975691847,
+    "val_loss": 2.6306615636552872,
+    "val_acc": 0.4678105620289775,
+    "val_play_acc": 0.5687470775533834,
+    "val_discard_acc": 0.29995926981893584,
+    "val_kind_acc": 0.8118551683862176,
+    "samples_per_s": 4425.1
+  }
+}
+policy: bc:runs/bc_v4/best.pt  runs: 200
+  ante reached: ante 1: 48, ante 2: 151, ante 3: 1
+  mean ante: 1.76
+  blinds cleared: total 642, mean 3.21 per run
+  win rate: 0.000
+  decisions: 4097, mean 1.38 ms/decision
+  wall time: 2.6s
+  vs teacher (search, samples=32): blinds cleared 3.21 vs 3.38, mean ante 1.76 vs 1.81
+policy: bc:runs/bc_v4/best_acc.pt  runs: 200
+  ante reached: ante 1: 52, ante 2: 148
+  mean ante: 1.74
+  blinds cleared: total 627, mean 3.13 per run
+  win rate: 0.000
+  decisions: 4005, mean 1.49 ms/decision
+  wall time: 2.4s
+  vs teacher (search, samples=32): blinds cleared 3.13 vs 3.38, mean ante 1.74 vs 1.81

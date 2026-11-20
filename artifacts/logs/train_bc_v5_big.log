@@ -1,0 +1,3 @@
+loaded 725217 states from data/bc_v5_20k.npz in 1.8s
+{"epoch": 0, "step": 0, "elapsed_s": 10.37, "lr": 0.0003, "train_loss": 5.924358487129211, "train_acc": 0.01708984375, "val_loss": 5.951834277623474, "val_acc": 0.012389109819516672, "val_play_acc": 0.01983923760325978, "val_discard_acc": 0.0, "val_kind_acc": 0.6092911371283962, "samples_per_s": 0.0}
+{"epoch": 1, "step": 2552, "elapsed_s": 325.15, "lr": 0.00029962569831448786, "train_loss": 4.902782923508518, "train_acc": 0.11980272432683962, "val_loss": 3.9758815597236716, "val_acc": 0.2512583775967074, "val_play_acc": 0.3192536349669346, "val_discard_acc": 0.13818639611952457, "val_kind_acc": 0.7359214661141856, "samples_per_s": 2142.5}

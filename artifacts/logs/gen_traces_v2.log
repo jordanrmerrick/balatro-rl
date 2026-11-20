@@ -1,0 +1,28 @@
+  traces_s300000_w09.jsonl.gz: 1000/1333 games, 3397s
+  traces_s300000_w01.jsonl.gz: 1000/1334 games, 3427s
+  traces_s300000_w11.jsonl.gz: 1000/1333 games, 3451s
+  traces_s300000_w02.jsonl.gz: 1000/1334 games, 3496s
+  traces_s300000_w07.jsonl.gz: 1000/1333 games, 3497s
+  traces_s300000_w03.jsonl.gz: 1000/1334 games, 3507s
+  traces_s300000_w05.jsonl.gz: 1000/1333 games, 3513s
+  traces_s300000_w04.jsonl.gz: 1000/1333 games, 3527s
+  traces_s300000_w06.jsonl.gz: 1000/1333 games, 3552s
+  traces_s300000_w08.jsonl.gz: 1000/1333 games, 3581s
+  traces_s300000_w10.jsonl.gz: 1000/1333 games, 3582s
+  traces_s300000_w00.jsonl.gz: 1000/1334 games, 3641s
+{
+  "games": 16000,
+  "workers": 12,
+  "teacher_states": 583270,
+  "wall_s": 4641.06,
+  "games_per_hour_total": 12411.0,
+  "games_per_hour_per_worker": 1050.3,
+  "settings": {
+    "deck": "",
+    "stake": 1,
+    "samples": 32,
+    "epsilon": 0.05,
+    "max_actions": 5000,
+    "seed_offset": 300000
+  }
+}
