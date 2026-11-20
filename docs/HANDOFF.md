@@ -61,6 +61,7 @@ All rows are greedy play on seeds 0–999, plain deck, White Stake, unless noted
 - **One agent-mode PPO run:** about 1,500 steps/s, so 8M steps take about 1.5 hours.
 - **Two runs at once:** about 700 steps/s each.
 - **Don't run copy-training at the same time as PPO.** They share the GPU, and everything slowed down by 2–3 times when this happened.
+- **One test can fail on a busy machine.** `test_overlap_update_runs_rollout_during_update` compares wall-clock times, so it can fail while training runs. Rerun it when the machine is idle.
 
 ## In flight and next
 
