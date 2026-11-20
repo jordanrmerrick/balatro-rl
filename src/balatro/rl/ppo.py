@@ -71,7 +71,7 @@ class PPOConfig:
     run_name: str = "ppo"
     out_dir: str = "runs"
     seed: int = 0
-    device: str = "auto"  # update device; "auto" -> mps if available else cpu
+    device: str = "auto"  # update device; "auto" -> cuda, then mps, then cpu
     rollout_device: str = "cpu"  # policy inference while collecting rollouts
     num_envs: int = 8
     vec_env: str = "subproc"  # "subproc" | "sync" | "async"
@@ -136,6 +136,8 @@ class PPOConfig:
 
 def pick_device(name: str = "auto") -> torch.device:
     if name == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
         return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     return torch.device(name)
 

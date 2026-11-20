@@ -21,3 +21,13 @@ addopts = "-q"
 
 [tool.ruff]
 line-length = 100
+
+# PyPI only has CPU builds of torch for Windows; get the CUDA build there instead.
+# macOS and Linux keep using PyPI (MPS on macOS, CUDA wheels on Linux).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

@@ -181,7 +181,7 @@ class BCConfig:
     run_name: str = "bc"
     out_dir: str = "runs"
     seed: int = 0
-    device: str = "auto"  # "auto" -> mps if available else cpu
+    device: str = "auto"  # "auto" -> cuda, then mps, then cpu
     epochs: int = 10
     max_minutes: float = 30.0  # stop (after the current step) once exceeded
     batch_size: int = 256

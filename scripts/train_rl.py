@@ -41,7 +41,7 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--out-dir", default="runs")
     p.add_argument("--smoke", action="store_true", help="tiny config, finishes in seconds")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--device", default="auto", help="auto (mps if available, else cpu), cpu, mps")
+    p.add_argument("--device", default="auto", help="auto (cuda, then mps, then cpu), cuda, mps, cpu")
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--num-workers", type=int, default=None,
                    help="worker processes for subproc envs (default: one per env); "
