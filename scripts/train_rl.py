@@ -10,17 +10,28 @@ Examples::
         --num-workers 12 --deck '' --round-policy balatro.search.baselines:GreedyDiscardPolicy
     uv run --extra rl python scripts/train_rl.py --round-mode agent --init-checkpoint bc.pt \
         --ref-checkpoint bc.pt --ref-kl-coef 0.1 --ref-kl-anneal-steps 2000000
+
+Pausing: Ctrl+C (or SIGTERM, or creating the --stop-file) saves a checkpoint after
+the current update and exits with code 75; a second Ctrl+C stops at once. Run the
+same command with --resume to continue (it starts fresh if there is no checkpoint).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import sys
+import time
 from dataclasses import fields
 
 from balatro.rl.env import EnvSpec
 from balatro.rl.ppo import PPOConfig, train
+
+# Exit code of a run that stopped on request and can be resumed (EX_TEMPFAIL).
+EXIT_STOPPED = 75
+STOP_FILE_ENV = "TRAIN_STOP_FILE"
 
 
 def smoke_config(cfg: PPOConfig) -> PPOConfig:
@@ -112,6 +123,11 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
                    help="C decays linearly to 0 over this many env steps (0: constant)")
     p.add_argument("--ref-kl-scope", choices=("round", "all"), default="round",
                    help="round: only states with a card-play slot unmasked")
+    p.add_argument("--resume", action="store_true",
+                   help="continue from <out-dir>/<name>/latest.pt if it exists, else start fresh")
+    p.add_argument("--stop-file", default=os.environ.get(STOP_FILE_ENV),
+                   help="checkpoint and exit (code 75) once this file exists "
+                        f"(default: ${STOP_FILE_ENV})")
     a = p.parse_args(argv)
     if a.ref_kl_coef > 0 and not a.ref_checkpoint:
         p.error("--ref-kl-coef needs --ref-checkpoint")
@@ -136,7 +152,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
         checkpoint_every=a.checkpoint_every, d_model=a.d_model, n_layers=a.n_layers,
         n_heads=a.n_heads, ff_dim=a.ff_dim, init_checkpoint=a.init_checkpoint,
         ref_checkpoint=a.ref_checkpoint, ref_kl_coef=a.ref_kl_coef,
-        ref_kl_anneal_steps=a.ref_kl_anneal_steps, ref_kl_scope=a.ref_kl_scope, env=env,
+        ref_kl_anneal_steps=a.ref_kl_anneal_steps, ref_kl_scope=a.ref_kl_scope,
+        resume=a.resume, stop_file=a.stop_file, env=env,
     )
     if a.smoke:
         if a.name == "ppo":
@@ -145,13 +162,55 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     return cfg
 
 
+class StopOnSignal:
+    """Stop after the current update on the first SIGINT / SIGTERM / SIGBREAK;
+    a second SIGINT raises KeyboardInterrupt. (The stop file is checked by
+    ``train`` itself.)
+
+    One Ctrl+C can arrive twice: from the terminal and again from a wrapper
+    such as ``uv run`` or ``timeout`` that forwards it. A second signal within
+    ``repeat_window`` seconds of the first counts as the same request."""
+
+    def __init__(self, repeat_window: float = 2.0):
+        self.signalled = False
+        self.first_at = 0.0
+        self.repeat_window = repeat_window
+        self._previous: dict[int, object] = {}
+
+    def __enter__(self) -> "StopOnSignal":
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is not None:
+                self._previous[sig] = signal.signal(sig, self._on_signal)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for sig, handler in self._previous.items():
+            signal.signal(sig, handler)
+        self._previous.clear()
+
+    def _on_signal(self, signum, frame) -> None:
+        now = time.monotonic()
+        if self.signalled:
+            if signum == signal.SIGINT and now - self.first_at > self.repeat_window:
+                raise KeyboardInterrupt
+            return
+        self.signalled, self.first_at = True, now
+        print(f"signal {signum}: stopping after this update (Ctrl+C again to stop now)",
+              flush=True)
+
+    def __call__(self) -> bool:
+        return self.signalled
+
+
 def main(argv: list[str] | None = None) -> int:
     cfg = parse_args(argv)
     shown = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name != "env"}
     print("config:", json.dumps(shown, default=str))
-    summary = train(cfg)
+    with StopOnSignal() as stop:
+        summary = train(cfg, should_stop=stop)
     print(json.dumps(summary, indent=2, default=str))
-    return 0
+    return EXIT_STOPPED if summary.get("stopped") else 0
 
 
 if __name__ == "__main__":
