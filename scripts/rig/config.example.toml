@@ -1,0 +1,47 @@
+# Balatro rig config. The same file format is used on both machines.
+#   Windows (agent):   %APPDATA%\balatro-rig\config.toml
+#   Linux/macOS:       ~/.config/balatro-rig/config.toml   (or set RIG_CONFIG)
+
+[store]
+# An S3-compatible bucket both machines can reach.
+type = "s3"
+bucket = "balatro-rig"
+prefix = "rig"
+# AWS S3: leave endpoint_url empty and set region to the bucket's region.
+# Cloudflare R2: endpoint_url = "https://<account-id>.r2.cloudflarestorage.com"
+# and region = "auto". Backblaze B2 and MinIO also work through endpoint_url.
+endpoint_url = ""
+region = "us-east-1"
+# Keys can stay out of this file: set RIG_S3_ACCESS_KEY_ID and
+# RIG_S3_SECRET_ACCESS_KEY in the environment instead.
+access_key_id = ""
+secret_access_key = ""
+
+[submit]
+# Used by `rig submit` on the submitting machine.
+repo = "jordanrmerrick/balatro-rl"
+
+[agent]
+# Used by `rig agent run` on the training PC.
+name = "home-4090"
+# The agent only runs code from these GitHub repositories.
+allowed_repos = ["jordanrmerrick/balatro-rl"]
+# Seconds between checks of the queue and requests.
+poll_seconds = 20
+# Seconds between uploads of a running job's outputs (checkpoints, logs).
+sync_seconds = 300
+# A paused job gets this long to save before it is killed (it then resumes
+# from its last periodic save).
+pause_timeout_seconds = 180
+# Job processes run at "below_normal" priority so the PC stays responsive.
+# Other choices: "normal", "idle".
+job_priority = "below_normal"
+# Only needed if the repository is private: a read-only GitHub token.
+github_token = ""
+
+[agent.auto_pause]
+# Pause while Steam says a game is running, and while any of these programs
+# runs; resume once they have been gone for resume_after_seconds.
+steam_games = true
+processes = []          # for example ["eldenring.exe", "obs64.exe"]
+resume_after_seconds = 120

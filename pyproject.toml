@@ -7,13 +7,27 @@ dependencies = []
 
 [project.optional-dependencies]
 rl = ["torch>=2.5", "numpy>=2.0", "gymnasium>=1.0"]
+# The remote training rig (docs/RIG.md): store client, process control, and the
+# Windows tray icon.
+rig = [
+    "boto3>=1.35",
+    "psutil>=6.0",
+    "pystray>=0.19; sys_platform == 'win32'",
+    "pillow>=10.0; sys_platform == 'win32'",
+]
+
+[project.scripts]
+rig = "rig.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "moto[s3]>=5.0"]
 
 [build-system]
 requires = ["uv_build>=0.13.3,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = ["balatro", "rig"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

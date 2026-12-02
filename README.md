@@ -10,6 +10,7 @@
 - **Round search** (`src/balatro/search/`): a searcher that plays the cards in a blind and is used as a teacher.
 - **RL** (`src/balatro/rl/`): a Gymnasium environment, a transformer policy, PPO with async rollouts, and imitation of the searcher.
 - **Scripts** (`scripts/`): training, evaluation, teacher-data generation and the training dashboard.
+- **Training rig** (`src/rig/`): queues training jobs from any machine to a home PC with a GPU, which can pause them at any time. See [docs/RIG.md](docs/RIG.md).
 - **Artifacts:**
   - `artifacts/` in this repository holds run configs, training logs, dashboards and evaluation summaries.
   - The repository's GitHub Release holds checkpoints, full evaluation files and the teacher games.
