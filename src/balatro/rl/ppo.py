@@ -42,6 +42,15 @@ states in scope (``ref_kl_scope="round"``: states whose mask has a card-play
 slot; ``"all"``: every state). ``C(t) = ref_kl_coef * max(0, 1 - t /
 ref_kl_anneal_steps)`` with ``t`` the env steps collected before the update's
 rollout (constant if ``ref_kl_anneal_steps <= 0``).
+
+Pausing and resuming: after each update ``train(cfg, should_stop=fn)`` checks
+``fn()`` and whether ``cfg.stop_file`` exists; if either is true, the run saves a checkpoint (unless that update was
+just saved) and returns with ``summary["stopped"] = True``. With
+``resume=True``, a run whose ``latest.pt`` exists continues from it: weights,
+optimizer, update count, step count, minibatch and torch random state, and the
+log (rows written after that checkpoint are dropped). Games in progress are not
+saved, so the envs start new games, seeded from the update resumed at. A run
+with no ``latest.pt`` starts fresh, so the same command starts and resumes it.
 """
 
 from __future__ import annotations
@@ -49,7 +58,9 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import os
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -119,6 +130,10 @@ class PPOConfig:
     ref_kl_coef: float = 0.0
     ref_kl_anneal_steps: int = 0
     ref_kl_scope: str = "round"  # "round" | "all"
+    # Continue from <out_dir>/<run_name>/latest.pt if it exists (see module docstring).
+    resume: bool = False
+    # Checkpoint and stop after the update during which this file appears.
+    stop_file: str | None = None
     env: EnvSpec = field(default_factory=EnvSpec)
 
     @property
@@ -498,8 +513,62 @@ def card_play_fraction(actions: np.ndarray) -> float:
 # --------------------------------------------------------------------------- training
 
 
-def train(cfg: PPOConfig) -> dict[str, Any]:
-    """Run PPO. Returns a summary (throughput, final log row, paths)."""
+# Config fields that may change when a run is resumed: where and how fast it runs,
+# how long it runs and how often it saves. Everything else must match the
+# checkpoint, so a resumed run keeps learning the same way.
+RESUME_MUTABLE = frozenset({
+    "out_dir", "device", "rollout_device", "num_workers", "rollout_threads", "vec_env",
+    "async_deterministic", "async_min_batch", "overlap_update", "total_timesteps",
+    "checkpoint_every", "resume", "stop_file", "init_checkpoint",
+})
+# Offset between the env seeds of a run's start and of each resume point.
+RESUME_SEED_STRIDE = 7919
+
+
+def resume_mismatches(saved: dict[str, Any], cfg: PPOConfig) -> list[str]:
+    """Config fields (outside :data:`RESUME_MUTABLE`) where ``cfg`` differs
+    from a checkpoint's saved config."""
+    now = asdict(cfg)
+    return [f"{k}: checkpoint {saved.get(k)!r} vs now {v!r}" for k, v in now.items()
+            if k not in RESUME_MUTABLE and saved.get(k) != v]
+
+
+def load_resume_point(cfg: PPOConfig, vocab: list[str]) -> dict[str, Any] | None:
+    """The payload of ``<out_dir>/<run_name>/latest.pt`` to resume from, or
+    ``None`` when there is none (a fresh start). Fails if the checkpoint was
+    made with a different config or vocabulary."""
+    path = Path(cfg.out_dir) / cfg.run_name / "latest.pt"
+    if not path.exists():
+        return None
+    payload = _load_payload(path)
+    check_vocab(payload, vocab, f"resume from {path}")
+    bad = resume_mismatches(payload.get("config", {}), cfg)
+    if bad:
+        raise ValueError(f"resume from {path}: config differs from the checkpoint's "
+                         f"({len(bad)} field(s)): " + "; ".join(bad[:8]))
+    return payload
+
+
+def trim_log(path: Path, last_update: int) -> int:
+    """Drop ``log.csv`` rows after ``last_update`` (written after the checkpoint
+    being resumed). Returns the rows kept; 0 if there is no log."""
+    if not path.exists():
+        return 0
+    with open(path, newline="") as f:
+        rows = [r for r in csv.DictReader(f) if int(float(r["update"])) <= last_update]
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=LOG_FIELDS)
+        writer.writeheader()
+        writer.writerows({k: r.get(k, "") for k in LOG_FIELDS} for r in rows)
+    return len(rows)
+
+
+def train(cfg: PPOConfig, should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """Run PPO. Returns a summary (throughput, final log row, paths).
+
+    ``should_stop`` is called after each update; when it returns true (or
+    ``cfg.stop_file`` exists) the run checkpoints and returns early with ``summary["stopped"] = True`` (see the
+    module docstring for resuming)."""
     torch.manual_seed(cfg.seed)
     mb_rng = np.random.default_rng(cfg.seed)  # minibatch shuffling
     device = pick_device(cfg.device)
@@ -514,21 +583,45 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
     obs_space = probe.observation_space
     del probe
     model = build_model(cfg, len(vocab))
+    resume = load_resume_point(cfg, vocab) if cfg.resume else None
+    start_update, global_step, elapsed_before = 0, 0, 0.0
     init_report = None
-    if cfg.init_checkpoint:
+    if resume is not None:
+        model.load_state_dict(resume["model"])
+        start_update, global_step = int(resume["update"]), int(resume["global_step"])
+        elapsed_before = float(resume.get("resume", {}).get("elapsed_s", 0.0))
+        print(f"resuming {run_dir} at update {start_update} ({global_step} steps)")
+    elif cfg.init_checkpoint:
         init_report = init_from_checkpoint(model, cfg.init_checkpoint, vocab)
         print(f"init from {cfg.init_checkpoint}: missing keys {init_report['missing_keys']}, "
               f"unexpected keys {init_report['unexpected_keys']}")
     model = model.to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
+    if resume is not None:
+        optimizer.load_state_dict(resume["optimizer"])
+        state = resume.get("resume", {})
+        if "mb_rng" in state:
+            mb_rng.bit_generator.state = state["mb_rng"]
+        if "torch_rng" in state:
+            torch.set_rng_state(state["torch_rng"])
+    if start_update >= cfg.num_updates:
+        print(f"{run_dir} already has {start_update} of {cfg.num_updates} updates")
+        return {"run_dir": str(run_dir), "device": str(device), "updates": cfg.num_updates,
+                "start_update": start_update, "global_step": global_step, "stopped": False,
+                "complete": True, "last": {}}
     ref_model = load_reference(cfg.ref_checkpoint, vocab, device) if cfg.ref_checkpoint else None
     # Overlap needs a separate rollout copy even on the same device: the
     # rollout reads it while the update thread writes the trained weights.
     rollout_model = make_rollout_model(model, rollout_device, copy_always=cfg.overlap_update)
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
-    (run_dir / "config.json").write_text(json.dumps(
-        {**asdict(cfg), "device_resolved": str(device),
-         "rollout_device_resolved": str(rollout_device), "params": count_parameters(model),
-         "vocab_size": len(vocab), "init_report": init_report}, indent=2))
+    config_out = {**asdict(cfg), "device_resolved": str(device),
+                  "rollout_device_resolved": str(rollout_device), "params": count_parameters(model),
+                  "vocab_size": len(vocab), "init_report": init_report}
+    if resume is not None:
+        old = json.loads((run_dir / "config.json").read_text()) if (
+            run_dir / "config.json").exists() else {}
+        config_out["init_report"] = old.get("init_report")
+        config_out["resumed_at"] = [*old.get("resumed_at", []), start_update]
+    (run_dir / "config.json").write_text(json.dumps(config_out, indent=2))
 
     T, N = cfg.num_steps, cfg.num_envs
     # Overlap: the update of buffer u runs while rollout u+1 fills the other one.
@@ -553,21 +646,40 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
         stats = ppo_update(cfg, model, optimizer, buf, device, mb_rng, ref_model, kl_coef)
         return stats, time.time() - t
 
-    with open(run_dir / "log.csv", "w", newline="") as log_file:
+    def checkpoint(update: int) -> None:
+        state = {"mb_rng": mb_rng.bit_generator.state, "torch_rng": torch.get_rng_state(),
+                 "elapsed_s": elapsed_before + time.time() - t0}
+        save_checkpoint(run_dir, model, optimizer, cfg, vocab, update, global_step,
+                        resume_state=state)
+
+    stop_path = Path(cfg.stop_file) if cfg.stop_file else None
+
+    def stop_requested() -> bool:
+        return bool((should_stop is not None and should_stop())
+                    or (stop_path is not None and stop_path.exists()))
+
+    log_path = run_dir / "log.csv"
+    if resume is not None:
+        trim_log(log_path, start_update)
+    append = resume is not None and log_path.exists()
+    with open(log_path, "a" if append else "w", newline="") as log_file:
         writer = csv.DictWriter(log_file, fieldnames=LOG_FIELDS)
-        writer.writeheader()
+        if not append:
+            writer.writeheader()
 
         t0 = time.time()
-        global_step = 0
+        start_step = global_step
         row: dict[str, Any] = {}
+        stopped = False
+        update = start_update
         executor = ThreadPoolExecutor(max_workers=1) if cfg.overlap_update else None
         try:
             collector = RolloutCollector(envs, RolloutPolicy(rollout_model, rollout_device),
-                                         bufs[0], cfg.seed,
+                                         bufs[0], cfg.seed + RESUME_SEED_STRIDE * start_update,
                                          deterministic=cfg.async_deterministic,
                                          min_batch=cfg.async_min_batch)
             pending = None  # overlap: the rollout collected during the previous update
-            for update in range(1, cfg.num_updates + 1):
+            for update in range(start_update + 1, cfg.num_updates + 1):
                 buf = bufs[(update - 1) % len(bufs)]
                 if cfg.anneal_lr:
                     frac = 1.0 - (update - 1.0) / cfg.num_updates
@@ -585,12 +697,12 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
                 else:
                     stats, update_s = update_on(buf, kl_coef)
                 sync_weights(rollout_model, model)
-                elapsed = time.time() - t0
+                session_s = time.time() - t0
                 row = {
                     "update": update,
                     "global_step": global_step,
-                    "elapsed_s": round(elapsed, 3),
-                    "env_steps_per_s": round(global_step / elapsed, 2),
+                    "elapsed_s": round(elapsed_before + session_s, 3),
+                    "env_steps_per_s": round((global_step - start_step) / session_s, 2),
                     "rollout_s": round(rollout_s, 3),
                     "update_s": round(update_s, 3),
                     "lr": optimizer.param_groups[0]["lr"],
@@ -603,24 +715,36 @@ def train(cfg: PPOConfig) -> dict[str, Any]:
                 }
                 writer.writerow(row)
                 log_file.flush()
-                if update % cfg.checkpoint_every == 0 or update == cfg.num_updates:
-                    save_checkpoint(run_dir, model, optimizer, cfg, vocab, update, global_step)
+                saved = update % cfg.checkpoint_every == 0 or update == cfg.num_updates
+                if saved:
+                    checkpoint(update)
+                if update < cfg.num_updates and stop_requested():
+                    if not saved:
+                        checkpoint(update)
+                    stopped = True
+                    print(f"stop requested: saved update {update} of {cfg.num_updates}")
+                    break
         finally:
             if executor is not None:
                 executor.shutdown(wait=True)
             envs.close()
-    elapsed = time.time() - t0
+    session_s = time.time() - t0
+    done = update - start_update
     return {
         "run_dir": str(run_dir),
         "device": str(device),
         "rollout_device": str(rollout_device),
         "params": count_parameters(model),
         "updates": cfg.num_updates,
+        "start_update": start_update,
+        "last_update": update,
         "global_step": global_step,
-        "elapsed_s": elapsed,
-        "env_steps_per_s": global_step / elapsed,
-        "updates_per_s": cfg.num_updates / elapsed,
+        "elapsed_s": elapsed_before + session_s,
+        "env_steps_per_s": (global_step - start_step) / session_s,
+        "updates_per_s": done / session_s,
         "init_report": init_report,
+        "stopped": stopped,
+        "complete": not stopped and update == cfg.num_updates,
         "last": row,
     }
 
@@ -745,13 +869,20 @@ def _mean(xs) -> float:
 
 
 def save_checkpoint(run_dir: Path, model: nn.Module, optimizer, cfg: PPOConfig, vocab: list[str],
-                    update: int, global_step: int) -> Path:
+                    update: int, global_step: int,
+                    resume_state: dict[str, Any] | None = None) -> Path:
+    """Write ``ckpt_<update>.pt`` and ``latest.pt``. ``latest.pt`` is replaced
+    atomically, so a run killed while saving still has the previous one."""
     payload = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                "config": asdict(cfg), "vocab": vocab, "update": update,
                "global_step": global_step}
+    if resume_state is not None:
+        payload["resume"] = resume_state
     path = run_dir / f"ckpt_{update:06d}.pt"
     torch.save(payload, path)
-    torch.save(payload, run_dir / "latest.pt")
+    tmp = run_dir / "latest.pt.tmp"
+    torch.save(payload, tmp)
+    os.replace(tmp, run_dir / "latest.pt")
     return path
 
 

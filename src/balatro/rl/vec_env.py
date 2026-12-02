@@ -20,6 +20,7 @@ the slowest one.
 from __future__ import annotations
 
 import multiprocessing as mp
+import signal
 import traceback
 from collections.abc import Callable, Sequence
 from multiprocessing.connection import wait as wait_connections
@@ -79,7 +80,14 @@ class SyncVecEnv:
         pass
 
 
+def _ignore_interrupts() -> None:
+    """Workers leave Ctrl+C to the learner, which stops the run cleanly and
+    closes them (a console Ctrl+C reaches every process in the group)."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _worker(remote, parent_remote, env_fns) -> None:
+    _ignore_interrupts()
     parent_remote.close()
     runners = [_EnvRunner(fn()) for fn in env_fns]
     try:
@@ -232,6 +240,7 @@ class _SharedObs:
 
 
 def _async_worker(remote, parent_remote, env_fns, env_ids, shared_spec) -> None:
+    _ignore_interrupts()
     parent_remote.close()
     try:
         shared = _SharedObs(*shared_spec)
