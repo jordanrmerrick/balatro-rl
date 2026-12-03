@@ -7,6 +7,10 @@ mix of jokers by category (see ``balatro.rl.strategy``), and per game the
 interest earned and gold cards in the deck. These show whether the agent
 snowballs its economy and moves from chips/+mult to xMult as antes grow.
 
+For every lost game it also records where the game died: the ante, the blind
+(small, big or which boss), the score against the target, and the hands and
+discards left. The summary's ``deaths`` section adds these up.
+
     uv run --extra rl python scripts/eval_agent.py runs/v3_agent_bc/latest.pt \
         --seeds 1000 --deck "" --deck b_red --workers 12
 """
@@ -102,6 +106,8 @@ def play(args: tuple[int, str, bool, int]) -> dict:
                     cur["after_reroll_buys"] += 1
             elif isinstance(action, A.BuyPack):
                 cur["packs"] += 1
+            elif isinstance(action, A.BuyVoucher):
+                cur.setdefault("vouchers", []).append(run.shop.vouchers[action.index])
             elif isinstance(action, A.SellJoker):
                 cur["sold"].append(run.jokers[action.index].key)
             elif isinstance(action, A.LeaveShop):
@@ -113,7 +119,17 @@ def play(args: tuple[int, str, bool, int]) -> dict:
     ep = info.get("episode", {})
     gold = sum(1 for c in run.deck if c.enhancement is Enhancement.GOLD)
     final = Counter(joker_category(j.key) for j in run.jokers)
+    death = None
+    if run.phase is Phase.GAME_OVER and run.round is not None:
+        r = run.round
+        death = {"ante": run.ante, "blind": r.blind.kind, "boss": r.blind.boss_key,
+                 "target": r.target, "score": r.score,
+                 "short_frac": round(1.0 - r.score / max(r.target, 1), 4),
+                 "hands_left": r.hands_left, "discards_left": r.discards_left,
+                 "hands_played": r.hands_played, "money": run.money,
+                 "jokers": [j.key for j in run.jokers]}
     return {"seed": seed, "deck": deck, "ante": run.ante, "won": bool(run.won),
+            "death": death,
             "truncated": bool(trunc and not term), "blinds": ep.get("blinds_cleared"),
             "steps": ep.get("l"), "money_end": run.money, "interest": interest,
             "gold_cards": gold, "shops": shops,
@@ -185,6 +201,34 @@ def summarize(games: list[dict]) -> dict:
         "final_categories_lost": {c: mean([g["final_categories"][c] for g in lost])
                                   for c in CATEGORIES},
         "top_final_jokers_won": Counter(k for g in won for k in g["final_jokers"]).most_common(12),
+        "vouchers_per_game": mean([sum(len(s.get("vouchers", [])) for s in g["shops"])
+                                   for g in games]),
+        "deaths": death_summary([g["death"] for g in lost if g.get("death")]),
+    }
+
+
+def death_summary(deaths: list[dict]) -> dict:
+    """Where lost games ended: by blind and ante, the bosses that end the most
+    runs, and how close the last round came (``short_frac`` = share of the
+    target missing)."""
+    n = len(deaths)
+    if not n:
+        return {"games": 0}
+    by_blind = Counter(d["blind"] for d in deaths)
+    by_ante_blind = Counter(f"{d['ante']}/{d['blind']}" for d in deaths)
+    short = sorted(d["short_frac"] for d in deaths)
+    return {
+        "games": n,
+        "by_blind": {k: round(v / n, 3) for k, v in by_blind.most_common()},
+        "by_ante_blind": dict(sorted(by_ante_blind.items(),
+                                     key=lambda kv: (int(kv[0].split("/")[0]), kv[0]))),
+        "top_bosses": Counter(d["boss"] for d in deaths if d["boss"]).most_common(10),
+        "short_frac_median": short[n // 2],
+        "share_within_10pct": round(sum(1 for x in short if x <= 0.10) / n, 3),
+        "share_within_25pct": round(sum(1 for x in short if x <= 0.25) / n, 3),
+        "share_under_half": round(sum(1 for x in short if x > 0.5) / n, 3),
+        "discards_left_mean": round(sum(d["discards_left"] for d in deaths) / n, 2),
+        "money_mean": round(sum(d["money"] for d in deaths) / n, 1),
     }
 
 
