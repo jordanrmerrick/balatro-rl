@@ -58,6 +58,7 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import math
 import os
 import time
 from collections.abc import Callable
@@ -104,6 +105,10 @@ class PPOConfig:
     total_timesteps: int = 1_000_000
     learning_rate: float = 2.5e-4
     anneal_lr: bool = True
+    # With anneal_lr: "linear" (the original: straight down to lr_min) or
+    # "cosine" (a smooth decay from learning_rate to lr_min).
+    lr_schedule: str = "linear"
+    lr_min: float = 0.0
     gamma: float = 0.99
     gae_lambda: float = 0.95
     num_minibatches: int = 4
@@ -527,10 +532,32 @@ RESUME_SEED_STRIDE = 7919
 
 def resume_mismatches(saved: dict[str, Any], cfg: PPOConfig) -> list[str]:
     """Config fields (outside :data:`RESUME_MUTABLE`) where ``cfg`` differs
-    from a checkpoint's saved config."""
+    from a checkpoint's saved config. A field the checkpoint predates counts
+    as its default value."""
+    defaults = asdict(PPOConfig())
+    saved = {**defaults, **saved, "env": {**defaults["env"], **(saved.get("env") or {})}}
     now = asdict(cfg)
     return [f"{k}: checkpoint {saved.get(k)!r} vs now {v!r}" for k, v in now.items()
             if k not in RESUME_MUTABLE and saved.get(k) != v]
+
+
+LR_SCHEDULES = ("linear", "cosine")
+
+
+def lr_at(cfg: PPOConfig, update: int) -> float:
+    """Learning rate for update ``update`` (1-based). Linear: ``lr_min`` plus
+    ``(learning_rate - lr_min) * (1 - p)``; cosine: ``lr_min`` plus half of
+    ``(learning_rate - lr_min) * (1 + cos(pi * p))``, with ``p`` the fraction of
+    updates done before this one. Constant without ``anneal_lr``."""
+    if not cfg.anneal_lr:
+        return cfg.learning_rate
+    p = (update - 1.0) / cfg.num_updates
+    span = cfg.learning_rate - cfg.lr_min
+    if cfg.lr_schedule == "linear":
+        return cfg.lr_min + span * (1.0 - p)
+    if cfg.lr_schedule == "cosine":
+        return cfg.lr_min + 0.5 * span * (1.0 + math.cos(math.pi * p))
+    raise ValueError(f"unknown lr_schedule {cfg.lr_schedule!r} (expected one of {LR_SCHEDULES})")
 
 
 def load_resume_point(cfg: PPOConfig, vocab: list[str]) -> dict[str, Any] | None:
@@ -681,9 +708,7 @@ def train(cfg: PPOConfig, should_stop: Callable[[], bool] | None = None) -> dict
             pending = None  # overlap: the rollout collected during the previous update
             for update in range(start_update + 1, cfg.num_updates + 1):
                 buf = bufs[(update - 1) % len(bufs)]
-                if cfg.anneal_lr:
-                    frac = 1.0 - (update - 1.0) / cfg.num_updates
-                    optimizer.param_groups[0]["lr"] = frac * cfg.learning_rate
+                optimizer.param_groups[0]["lr"] = lr_at(cfg, update)
                 kl_coef = ref_kl_coef_at(cfg, global_step)
                 episodes, rollout_s = pending if pending is not None else rollout(buf)
                 # Weights behind the policy that collected `buf`, in updates.

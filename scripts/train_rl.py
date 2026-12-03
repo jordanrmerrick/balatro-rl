@@ -75,6 +75,10 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--num-steps", type=int, default=128)
     p.add_argument("--total-timesteps", type=int, default=1_000_000)
     p.add_argument("--lr", type=float, default=2.5e-4)
+    p.add_argument("--lr-schedule", choices=("linear", "cosine"), default="linear",
+                   help="decay from --lr to --lr-min over the run: linear (the original) or "
+                        "cosine (smooth)")
+    p.add_argument("--lr-min", type=float, default=0.0, help="learning rate at the end of the run")
     p.add_argument("--ent-coef", type=float, default=0.01)
     p.add_argument("--gamma", type=float, default=0.99)
     p.add_argument("--num-minibatches", type=int, default=4)
@@ -147,7 +151,8 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
         async_min_batch=a.async_min_batch, rollout_threads=a.rollout_threads,
         overlap_update=a.overlap_update, num_steps=a.num_steps,
         total_timesteps=a.total_timesteps,
-        learning_rate=a.lr, ent_coef=a.ent_coef, ent_coef_strategic=a.ent_coef_strategic, gamma=a.gamma,
+        learning_rate=a.lr, lr_schedule=a.lr_schedule, lr_min=a.lr_min, ent_coef=a.ent_coef,
+        ent_coef_strategic=a.ent_coef_strategic, gamma=a.gamma,
         num_minibatches=a.num_minibatches, update_epochs=a.update_epochs,
         checkpoint_every=a.checkpoint_every, d_model=a.d_model, n_layers=a.n_layers,
         n_heads=a.n_heads, ff_dim=a.ff_dim, init_checkpoint=a.init_checkpoint,

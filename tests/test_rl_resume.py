@@ -184,3 +184,27 @@ def test_repeated_signal_is_one_request_then_a_hard_stop():
     stop.first_at -= 120
     with pytest.raises(KeyboardInterrupt):
         stop._on_signal(sig.SIGINT, None)
+
+
+def test_lr_schedules():
+    from balatro.rl.ppo import lr_at
+
+    lin = _cfg("x", learning_rate=1e-4)  # 4 updates
+    assert [round(lr_at(lin, u), 12) for u in range(1, 5)] == [1e-4, 7.5e-5, 5e-5, 2.5e-5]
+    cos = _cfg("x", learning_rate=1e-4, lr_schedule="cosine", lr_min=1e-5)
+    lrs = [lr_at(cos, u) for u in range(1, 5)]
+    assert lrs[0] == pytest.approx(1e-4) and lrs == sorted(lrs, reverse=True)
+    assert lrs[2] == pytest.approx(1e-5 + 0.5 * 9e-5)  # halfway: the midpoint
+    assert min(lrs) > 1e-5
+    assert lr_at(_cfg("x", anneal_lr=False, learning_rate=3e-4), 3) == 3e-4
+    with pytest.raises(ValueError):
+        lr_at(_cfg("x", lr_schedule="step"), 1)
+
+
+def test_resume_accepts_checkpoints_from_before_new_config_fields(tmp_path):
+    from dataclasses import asdict
+
+    saved = asdict(_cfg(tmp_path))
+    del saved["lr_schedule"], saved["lr_min"], saved["env"]["allow_swap"]
+    assert resume_mismatches(saved, _cfg(tmp_path)) == []
+    assert resume_mismatches(saved, _cfg(tmp_path, lr_schedule="cosine")) != []
