@@ -503,3 +503,19 @@ def test_cli_splits_the_job_command_at_double_dash():
     assert a.name == "g_D" and a.priority == 3 and a.input == ["runs/x.pt"]
     assert a.command == ["python", "scripts/train_rl.py", "--name", "g_D", "--priority", "9"]
     assert parse_cli(["status"]).command == []
+
+
+def test_find_job_prefers_an_exact_name(store):
+    from rig.submit import find_job
+
+    for job_id in (
+        "20260101-000000-cal_w8",
+        "20260101-000001-cal_w8_gpu",
+        "20260101-000002-cal_w8_gpu_b16",
+        "20260102-000000-cal_w8_gpu",
+    ):
+        put_json(store, J.job_key(job_id), {})
+    assert find_job(store, "cal_w8_gpu") == "20260102-000000-cal_w8_gpu"  # newest of that name
+    assert find_job(store, "b16") == "20260101-000002-cal_w8_gpu_b16"
+    with pytest.raises(SystemExit):
+        find_job(store, "cal")

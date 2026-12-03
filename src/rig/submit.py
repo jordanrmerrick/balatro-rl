@@ -169,10 +169,16 @@ def request(store: Store, job_id: str, **changes: Any) -> dict[str, Any]:
 
 
 def find_job(store: Store, prefix: str) -> str:
+    """A job by its id, its name (the part after the timestamp; the newest job
+    of that name), or any part of the id that only one job has."""
     ids = list_job_ids(store)
     if prefix in ids:
         return prefix
-    hits = [i for i in ids if prefix.lower() in i]
+    want = prefix.lower()
+    named = [i for i in ids if i.split("-", 2)[-1] == want]
+    if named:
+        return named[-1]
+    hits = [i for i in ids if want in i]
     if len(hits) == 1:
         return hits[0]
     raise SystemExit(
