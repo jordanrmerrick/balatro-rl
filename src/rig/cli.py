@@ -44,7 +44,7 @@ def cmd_submit(args) -> int:
     from .submit import repo_root, submit
 
     cfg, store = _store(args)
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    command = args.command
     if not command:
         raise SystemExit("give the command after --, e.g. -- python scripts/train_rl.py ...")
     env = dict(kv.split("=", 1) for kv in args.env)
@@ -252,10 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("submit", help="queue a job")
-    s.add_argument("name", help="short name, part of the job id")
-    s.add_argument(
-        "command", nargs=argparse.REMAINDER, help="-- python scripts/<script>.py [args...]"
-    )
+    s.add_argument("name", help="short name, part of the job id; the command follows --")
     s.add_argument("--ref", default="HEAD", help="commit to run (must be on GitHub)")
     s.add_argument("--repo", help="owner/name (default: [submit] repo in the config)")
     s.add_argument(
@@ -325,8 +322,20 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
+    """Everything after the first ``--`` is the job's command (``rig submit``)."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, command = argv[:i], argv[i + 1 :]
     args = build_parser().parse_args(argv)
+    args.command = command
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     return args.func(args)
 
 

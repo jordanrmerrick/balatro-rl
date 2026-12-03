@@ -478,3 +478,28 @@ def test_keeps_the_pc_awake_only_while_a_job_runs(tmp_path, store, repo):
     drive(agent, is_state(store, spec.id, J.SUCCEEDED))
     agent.tick()
     assert calls == [True, False]
+
+
+def test_cli_splits_the_job_command_at_double_dash():
+    from rig.cli import parse_cli
+
+    a = parse_cli(
+        [
+            "submit",
+            "g_D",
+            "--priority",
+            "3",
+            "--input",
+            "runs/x.pt",
+            "--",
+            "python",
+            "scripts/train_rl.py",
+            "--name",
+            "g_D",
+            "--priority",
+            "9",
+        ]
+    )
+    assert a.name == "g_D" and a.priority == 3 and a.input == ["runs/x.pt"]
+    assert a.command == ["python", "scripts/train_rl.py", "--name", "g_D", "--priority", "9"]
+    assert parse_cli(["status"]).command == []
