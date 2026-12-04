@@ -1,8 +1,9 @@
 # Hand-off: Balatro RL
 
 - **Goal:** train an agent that wins Balatro reliably, starting at White Stake on a plain deck and moving to harder stakes later.
-- **Status:** the best agent wins 14% of games and reaches ante 8 in 27% (1,000 fixed seeds, greedy play). It was still improving slowly when training stopped.
-- **Next:** four experiments were planned (D–G, listed under "In flight and next"). Only the larger-model copy-training had started.
+- **Status:** the best agent (`g_E_gamma`) wins 18.6% of games and reaches ante 8 in 34% (1,000 fixed seeds, greedy play). With look-ahead at card play it wins about 20%.
+- **Where training runs:** on a home PC with an RTX 4090, through the training rig ([RIG.md](RIG.md)). It runs at about 2,000–2,300 steps/s and is limited by the CPU, not the GPU.
+- **Next:** see "In flight and next": a further-horizon run, a deeper model, and speeding up rollouts.
 
 ## How the system works
 
@@ -34,13 +35,18 @@ All rows are greedy play on seeds 0–999, plain deck, White Stake, unless noted
 | `ab_A_control`: v3 + 4M more steps | 6.1% | 5.78 | 15.5% | |
 | `ab_B_guided`: v3 + 4M steps with guidance | 8.4% | 5.95 | 19.8% | Beats the control at p≈0.02 on the same seeds |
 | `g_B_long`: B + 8M steps | 14.0% | 6.21 | 26.4% | |
-| `g_C_econ`: B + 8M steps, stronger economy shaping and shop exploration | **14.3%** | **6.27** | **26.8%** | Best so far; about level with g_B_long |
+| `g_C_econ`: B + 8M steps, stronger economy shaping and shop exploration | 14.3% | 6.27 | 26.8% | About level with g_B_long |
+| `g_D_cos`: C + 8M steps, learning rate easing from 1e-4 to 1e-5 (cosine) | 16.4% | 6.52 | 31.8% | +0.25 antes per game over C (paired t = 4.0) |
+| `g_E_gamma`: as D, with discount 0.997 instead of 0.99 | **18.6%** | **6.62** | **34.0%** | Best so far; beats C at p = 0.0003; buys more packs |
+| `g_E_gamma` with look-ahead 3×4 (seeds 0–199 only) | 20.0% | 6.78 | 33.0% | Greedy on the same seeds: 17.5%; +0.21 antes (t = 2.6) |
 
-**What the agent still does badly** (from the shop diagnostics in `artifacts/runs/*/eval_shop_1000_summary.json`):
-- **Money:** it hoards far beyond the $25 interest cap and rarely buys economy jokers.
-- **Rerolls:** it rarely rerolls in antes 1–3.
-- **Swaps:** most of them replace a +mult joker with another +mult joker rather than bringing in x-mult.
-- Games mostly end at antes 5–7.
+Evaluations from different machines differ slightly (17 games in 1,000 here), because floating-point differences flip near-tied choices. Compare agents only on evaluations from the same machine.
+
+**What the agent still does badly** (from `eval_agent.py`'s shop and death diagnostics, in each run's `eval_deaths_1000.json`):
+- **Money:** it leaves shops holding far more than the $25 interest cap ($47 at ante 4 and $77 at ante 8 for `g_E_gamma`, down from $54 and $102).
+- **Vouchers and rerolls:** about 0.7 vouchers per game, and few rerolls in antes 1–3.
+- **x-mult:** lost games end with about half an x-mult joker on average.
+- **Where games die:** three quarters of losses are at boss blinds, mostly in antes 5–8. Over half end within 25% of the target score, so a little more power would turn many of them into wins. The Mouth, The Wall, The Needle, The Eye and Violet Vessel end the most runs.
 
 ## Pick it up
 
@@ -57,6 +63,8 @@ All rows are greedy play on seeds 0–999, plain deck, White Stake, unless noted
 - **Dashboard:** `uv run python scripts/plot_training.py <runs...> --out runs/compare.html --watch 60`
 - **Rebuild the copy-training data:** `scripts/train_bc.py --traces data/traces_v1 --cache data/<name>.npz`. A rebuild takes about 80 minutes on one core.
 
+**Throughput on the RTX 4090 PC (Ryzen 7 7800X3D):** about 2,300 steps/s with 6–12 env workers, so 8M steps take about an hour. More workers don't help, and 15 is slower; picking actions on the GPU (`--rollout-device cuda`) is about 5% faster.
+
 **Throughput on the M5 Pro:**
 - **One agent-mode PPO run:** about 1,500 steps/s, so 8M steps take about 1.5 hours.
 - **Two runs at once:** about 700 steps/s each.
@@ -65,17 +73,18 @@ All rows are greedy play on seeds 0–999, plain deck, White Stake, unless noted
 
 ## In flight and next
 
-- **E, larger model (in progress):** copy-training of a 2.2M-parameter model (`bc_v5_big`: 192 dimensions, 4 layers, 6 heads).
-  - It may have finished after the release was made. If not, rerun it with `scripts/train_bc.py --cache data/bc_v5_20k.npz --name bc_v5_big --d-model 192 --n-layers 4 --n-heads 6 --ff-dim 768`.
-  - Then run PPO as in `run_agent_v3.sh`, with the same size flags and the guidance flags from `run_guidance_bc.sh`.
-- **D, learning-rate restart:** continue `g_C_econ` for 8M steps with a learning rate that decays smoothly from 1e-4 to 1e-5. The current schedule decays linearly to zero, which explains part of the plateau. This needs a small change in `ppo.py`; it isn't built yet.
-- **F, where games die:** at game over, record the ante, blind type, boss, how far short the score was, and the hands and discards left. `run.round` still holds this state after a loss. Extend `scripts/eval_agent.py`.
-- **G, lookahead:** at card-play decisions, play out the policy's top few actions on cloned runs to the end of the round. Each clone gets a reshuffled draw pile and a fresh random stream, so nothing hidden is used. Pick the action with the best value, and evaluate on 200 seeds against greedy play.
+- **Queued on the PC** (from `g_E_gamma`, 8M steps each, same recipe):
+  - `g_F_997`: discount 0.997 again, the control.
+  - `g_G_999`: discount 0.999, to see whether a still longer horizon helps.
+  - `g_H_deep6`: 6 encoder layers instead of 3. The new layers start as the identity, so it begins exactly as `g_E_gamma` and tests whether more capacity helps.
+  - Two rollout profiles (`scripts/profile_rollout.py`), to find what limits speed in the learner process.
+- **Tried and dropped for now: teaching the policy its look-ahead's card play** (`scripts/distill_lookahead.py`). On 600 games, look-ahead changed 4% of card choices. Fine-tuning on them, plainly or anchored to the original policy, didn't beat `g_E_gamma` (16.5% and 17.0% against 17.5% on seeds 0–199). The overrides from 4 copies seem too noisy to learn from. More copies per candidate would give cleaner targets.
+- **The larger copied model (`bc_v5_big`) is only one epoch trained** (its checkpoint is epoch 1 of 40). Deepening `g_E_gamma` is the cheaper capacity test.
 - **Later:**
-  - Move up the stakes.
-  - Try other decks.
-  - Train the policy to copy its own lookahead (AlphaZero-style).
-  - Speed up the simulator once a faster GPU removes the model as the bottleneck (estimated 3–5 times on an RTX 4090).
+  - Use the GPU more: a bigger model with GPU action picking, more update epochs per batch, and batched search during training.
+  - Speed up the learner process and the simulator; the PC is CPU-bound.
+  - Fix the shop: vouchers, early rerolls and x-mult.
+  - Move up the stakes, and try other decks.
 
 ## Where things are
 
@@ -87,6 +96,5 @@ All rows are greedy play on seeds 0–999, plain deck, White Stake, unless noted
   - Work was built in parallel lanes, one branch each (`lane/*` and `w3/*`), and merged into `main`.
   - Each lane's report is in `docs/lanes/`.
 - **Artifacts:**
-  - `artifacts/runs/<run>/` holds the config, training log, dashboard and evaluation summary for each run.
-  - `artifacts/dashboards/` holds the comparison pages.
-  - Checkpoints and raw data are in the release.
+  - `artifacts/dashboards/` holds the comparison pages, and `artifacts/logs/` some copy-training logs.
+  - Checkpoints, training logs and evaluation files for the runs up to `g_C_econ` are in the release. Later runs' files come back from the PC with `rig fetch <run>`.
