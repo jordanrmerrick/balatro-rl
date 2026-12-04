@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 _STATE: dict = {}
 
 
-def _init(checkpoint: str) -> None:
+def _init(checkpoint: str, lookahead: tuple[int, int] = (0, 0)) -> None:
     import torch
 
     torch.set_num_threads(1)
@@ -38,6 +38,13 @@ def _init(checkpoint: str) -> None:
     _STATE["model"] = model.eval()
     _STATE["vocab"] = payload["vocab"]
     _STATE["env_cfg"] = payload.get("config", {}).get("env", {})
+    _STATE["lookahead"] = None
+    if lookahead[0] > 0:
+        from balatro.rl.lookahead import Lookahead
+
+        _STATE["lookahead"] = Lookahead(
+            _STATE["model"], payload["vocab"], top_k=lookahead[0], rollouts=lookahead[1],
+            strategy_features=bool(_STATE["env_cfg"].get("strategy_features", False)))
 
 
 def play(args: tuple[int, str, bool, int]) -> dict:
@@ -64,6 +71,7 @@ def play(args: tuple[int, str, bool, int]) -> dict:
     seen_cashouts = 0
     prev_phase = None
     done = False
+    looked = changed = 0
     while not done:
         run = env.run
         if run.phase is Phase.SHOP and prev_phase not in (Phase.SHOP, Phase.PACK):
@@ -84,8 +92,15 @@ def play(args: tuple[int, str, bool, int]) -> dict:
         with torch.no_grad():
             logits, _ = model(t)
         logits = logits.masked_fill(~mask, -1e9)
-        a = int(logits.argmax(-1)) if greedy else int(
-            torch.multinomial(torch.softmax(logits, -1), 1, generator=gen))
+        la = _STATE.get("lookahead")
+        if la is not None and greedy and run.phase is Phase.ROUND:
+            choice = la.choose(run, logits[0], info["action_mask"], f"{seed}/{env.steps}")
+            a = choice.slot
+            looked += 1 if choice.clear_rates else 0
+            changed += choice.changed
+        else:
+            a = int(logits.argmax(-1)) if greedy else int(
+                torch.multinomial(torch.softmax(logits, -1), 1, generator=gen))
         action = env.engine_action(a)
         cur = shops[-1] if shops and run.phase in (Phase.SHOP, Phase.PACK) else None
         swap = env._swaps.get(a)
@@ -129,7 +144,7 @@ def play(args: tuple[int, str, bool, int]) -> dict:
                  "hands_played": r.hands_played, "money": run.money,
                  "jokers": [j.key for j in run.jokers]}
     return {"seed": seed, "deck": deck, "ante": run.ante, "won": bool(run.won),
-            "death": death,
+            "death": death, "lookahead": {"decisions": looked, "changed": changed},
             "truncated": bool(trunc and not term), "blinds": ep.get("blinds_cleared"),
             "steps": ep.get("l"), "money_end": run.money, "interest": interest,
             "gold_cards": gold, "shops": shops,
@@ -204,6 +219,8 @@ def summarize(games: list[dict]) -> dict:
         "vouchers_per_game": mean([sum(len(s.get("vouchers", [])) for s in g["shops"])
                                    for g in games]),
         "deaths": death_summary([g["death"] for g in lost if g.get("death")]),
+        "lookahead_changed_per_game": mean([g.get("lookahead", {}).get("changed", 0)
+                                            for g in games]),
     }
 
 
@@ -244,6 +261,9 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--max-steps", type=int, default=5000)
     ap.add_argument("--out", default=None, help="JSON output (default: next to checkpoint)")
+    ap.add_argument("--lookahead", type=int, nargs=2, default=(0, 0), metavar=("TOP_K", "ROLLOUTS"),
+                    help="at card-play decisions, try the policy's TOP_K card actions in ROLLOUTS "
+                         "reshuffled copies each and keep the one that clears most (greedy only)")
     a = ap.parse_args()
     decks = a.deck if a.deck is not None else [""]
     out = Path(a.out) if a.out else Path(a.checkpoint).with_name(
@@ -253,7 +273,8 @@ def main() -> None:
     for deck in decks:
         t0 = time.time()
         jobs = [(a.seed_offset + i, deck, not a.sample, a.max_steps) for i in range(a.seeds)]
-        with ctx.Pool(a.workers, initializer=_init, initargs=(a.checkpoint,)) as pool:
+        with ctx.Pool(a.workers, initializer=_init,
+                      initargs=(a.checkpoint, tuple(a.lookahead))) as pool:
             games = pool.map(play, jobs, chunksize=4)
         s = summarize(games)
         s["wall_s"] = round(time.time() - t0, 1)
