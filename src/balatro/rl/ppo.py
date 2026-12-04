@@ -470,8 +470,25 @@ def init_from_checkpoint(model: nn.Module, path: str | Path, vocab: list[str]) -
         raise ValueError(f"--init-checkpoint {path}: {len(bad)} tensor shape(s) differ "
                          f"(checkpoint architecture {arch}): " + "; ".join(bad[:5]))
     res = model.load_state_dict(state, strict=False)
+    deepened = deepen_as_identity(model, res.missing_keys)
     return {"missing_keys": list(res.missing_keys), "unexpected_keys": list(res.unexpected_keys),
-            "widened_keys": widened}
+            "widened_keys": widened, "deepened_layers": deepened}
+
+
+def deepen_as_identity(model: nn.Module, missing_keys: list[str]) -> list[int]:
+    """Encoder layers the checkpoint did not have start as the identity: their
+    attention and feed-forward output projections are zeroed, so in the
+    pre-norm encoder each new layer adds nothing until training changes it, and
+    the deeper model starts out computing exactly what the checkpoint did."""
+    new = sorted({int(k.split(".")[2]) for k in missing_keys
+                  if k.startswith("encoder.layers.")})
+    with torch.no_grad():
+        for i in new:
+            layer = model.encoder.layers[i]
+            for lin in (layer.self_attn.out_proj, layer.linear2):
+                lin.weight.zero_()
+                lin.bias.zero_()
+    return new
 
 
 def load_reference(path: str | Path, vocab: list[str], device: torch.device) -> BalatroPolicy:

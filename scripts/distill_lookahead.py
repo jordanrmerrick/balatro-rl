@@ -4,10 +4,15 @@
 and save every card-play state where look-ahead ran, with the action it chose.
 Use seeds away from the evaluation seeds (0-999).
 
-``train``: fine-tune the checkpoint on those states (masked cross-entropy
-toward look-ahead's choice; the states it changed can weigh more) and save a
-checkpoint in the usual format, so ``eval_agent.py`` and ``train_rl.py
---init-checkpoint`` take it as is.
+``train``: fine-tune the checkpoint on those states and save a checkpoint in
+the usual format, so ``eval_agent.py`` and ``train_rl.py --init-checkpoint``
+take it as is. Two losses:
+
+* ``--anchor ce`` (the plain one): cross-entropy toward look-ahead's choice on
+  every state, with extra weight where it changed the policy's choice;
+* ``--anchor kl``: cross-entropy only where look-ahead changed the choice, plus
+  ``--kl-coef`` times the KL divergence from the original policy on every
+  state, so the rest of its play stays as it was.
 
     uv run --extra rl python scripts/distill_lookahead.py collect runs/g_E_gamma/latest.pt \
         --seeds 1000 --seed-offset 100000 --workers 14 --out data/la_g_E.npz
@@ -191,6 +196,13 @@ def cmd_train(a) -> None:
             "changed": n_c,
         }
 
+    import copy
+
+    from balatro.rl.ppo import masked_kl, masked_log_probs
+
+    original = copy.deepcopy(model).eval()
+    for prm in original.parameters():
+        prm.requires_grad_(False)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.0)
     rng = np.random.default_rng(0)
     print("before:", json.dumps(evaluate(va)))
@@ -198,8 +210,18 @@ def cmd_train(a) -> None:
         model.train()
         order = rng.permutation(tr)
         for s in range(0, len(order), a.batch_size):
-            o, m, t, ww = batch(order[s : s + a.batch_size])
-            loss = (F.cross_entropy(masked_logits(model, o, m), t, reduction="none") * ww).mean()
+            idx = order[s : s + a.batch_size]
+            o, m, t, ww = batch(idx)
+            lg = masked_logits(model, o, m)
+            ce = F.cross_entropy(lg, t, reduction="none")
+            if a.anchor == "ce":
+                loss = (ce * ww).mean()
+            else:
+                c = changed_t[torch.as_tensor(idx)].to(device).float()
+                with torch.no_grad():
+                    ref = masked_log_probs(original(o)[0], m)
+                kl = masked_kl(ref, masked_log_probs(lg, m), m)  # KL(original || new)
+                loss = (ce * c).sum() / c.sum().clamp(min=1.0) + a.kl_coef * kl.mean()
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -246,8 +268,16 @@ def main() -> None:
         "--changed-weight",
         type=float,
         default=4.0,
-        help="loss weight of states where look-ahead changed the policy's choice",
+        help="--anchor ce: loss weight of states where look-ahead changed the choice",
     )
+    t.add_argument(
+        "--anchor",
+        choices=("ce", "kl"),
+        default="kl",
+        help="kl: learn only the changed choices and stay close to the original policy "
+        "elsewhere; ce: cross-entropy toward look-ahead everywhere",
+    )
+    t.add_argument("--kl-coef", type=float, default=1.0)
     t.add_argument("--val-frac", type=float, default=0.1)
     t.add_argument("--device", default="auto")
     t.set_defaults(func=cmd_train)

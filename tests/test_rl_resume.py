@@ -208,3 +208,21 @@ def test_resume_accepts_checkpoints_from_before_new_config_fields(tmp_path):
     del saved["lr_schedule"], saved["lr_min"], saved["env"]["allow_swap"]
     assert resume_mismatches(saved, _cfg(tmp_path)) == []
     assert resume_mismatches(saved, _cfg(tmp_path, lr_schedule="cosine")) != []
+
+
+def test_deeper_model_starts_as_the_checkpoint(tmp_path):
+    from balatro.rl.env import make_env
+    from balatro.rl.ppo import build_model, init_from_checkpoint, load_policy, obs_to_tensors
+
+    train(_cfg(tmp_path, total_timesteps=32))
+    small, payload = load_policy(tmp_path / "r" / "latest.pt")
+    deep = build_model(_cfg(tmp_path, n_layers=3), len(payload["vocab"]))
+    report = init_from_checkpoint(deep, tmp_path / "r" / "latest.pt", payload["vocab"])
+    assert report["deepened_layers"] == [1, 2] and not report["unexpected_keys"]
+    env = make_env()
+    obs, _ = env.reset(seed=3)
+    batch = obs_to_tensors({k: v[None] for k, v in obs.items()}, torch.device("cpu"))
+    small.eval(), deep.eval()
+    with torch.no_grad():
+        (l1, v1), (l2, v2) = small(batch), deep(batch)
+    assert torch.allclose(l1, l2, atol=1e-5) and torch.allclose(v1, v2, atol=1e-5)
