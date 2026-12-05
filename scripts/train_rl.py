@@ -106,9 +106,10 @@ def parse_args(argv: list[str] | None = None) -> PPOConfig:
     p.add_argument("--shaping", type=float, default=0.0,
                    help="scale of potential-based strategy shaping (rl.strategy.potential); "
                         "1.0 = the 'moderate' weights")
-    p.add_argument("--shaping-preset", choices=("v1", "v2"), default="v1",
+    p.add_argument("--shaping-preset", choices=("v1", "v2", "v3"), default="v1",
                    help="v1: moderate; v2: stronger economy (economy jokers x2, excess money "
-                        "over the interest cap counts against early)")
+                        "over the interest cap counts against early); v3: v2 plus vouchers and "
+                        "the excess-money penalty in late antes")
     p.add_argument("--ent-coef-strategic", type=float, default=None,
                    help="entropy bonus on non-card-play states (default: --ent-coef)")
     p.add_argument("--allow-swap", action="store_true",

@@ -155,6 +155,23 @@ def test_preset_v2_values():
     assert potential(run, SHAPING_PRESETS["v1"]) == pytest.approx(0.5)
 
 
+def test_preset_v3_values():
+    from balatro.rl.strategy import SHAPING_PRESETS
+
+    env = _shop_env()
+    run = env.run
+    run.jokers.clear()
+    run.vouchers.clear()
+    w = SHAPING_PRESETS["v3"]
+    run.ante, run.money = 6, 50  # late game, $25 over the cap: full late penalty
+    assert potential(run, w) == pytest.approx(0.5 - 0.25)
+    run.vouchers += ["v_grabber", "v_wasteful"]
+    assert potential(run, w) == pytest.approx(0.5 - 0.25 + 0.5)
+    run.ante = 2  # early: the early penalty instead, same size
+    assert potential(run, w) == pytest.approx(0.5 - 0.25 + 0.5)
+    assert potential(run, SHAPING_PRESETS["v2"]) == pytest.approx(0.5 - 0.25)
+
+
 def test_strategic_entropy_coefficient_only_changes_shop_rows():
     from balatro.rl.ppo import CARD_SLOTS
 

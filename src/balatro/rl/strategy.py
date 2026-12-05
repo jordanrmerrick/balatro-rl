@@ -74,6 +74,13 @@ class ShapingWeights:
     # times this, in early antes only: negative values make unspent excess cost
     # potential, nudging it into rerolls/jokers. 0 = off (preset v1).
     excess_money_early: float = 0.0
+    # The same for late antes (weighted by the late-game weight): money held
+    # past the cap buys nothing there either. 0 = off (presets v1, v2).
+    excess_money_late: float = 0.0
+    # Each voucher owned (up to max_vouchers): their payoff (an extra hand,
+    # discard, joker slot, cheaper rerolls...) comes over many later rounds.
+    voucher: float = 0.0
+    max_vouchers: int = 8
 
 
 def late_weight(ante: int, ramp: tuple[int, int] = (4, 6)) -> float:
@@ -98,7 +105,9 @@ def potential(run, w: ShapingWeights | None = None) -> float:
     return (w.money_to_cap * min(max(run.money, 0), cap) / cap
             + w.economy_joker * min(cats["economy"], w.max_economy) * (1.0 - late)
             + w.xmult_joker * min(cats["xmult"], w.max_xmult) * late
-            + w.excess_money_early * excess * (1.0 - late))
+            + w.excess_money_early * excess * (1.0 - late)
+            + w.excess_money_late * excess * late
+            + w.voucher * min(len(run.vouchers), w.max_vouchers))
 
 
 SHAPING_PRESETS: dict[str, ShapingWeights] = {
@@ -107,6 +116,11 @@ SHAPING_PRESETS: dict[str, ShapingWeights] = {
     # Stronger economy: economy jokers worth twice as much early, and money held
     # beyond the interest cap counts against the position early (up to -0.25).
     "v2": ShapingWeights(economy_joker=0.4, excess_money_early=-0.25),
+    # v2, plus vouchers (each worth a quarter of a blind) and the excess-money
+    # penalty in late antes too: the agent bought ~0.7 vouchers a game while
+    # leaving shops with $50-100 from ante 4 on.
+    "v3": ShapingWeights(economy_joker=0.4, excess_money_early=-0.25, excess_money_late=-0.25,
+                         voucher=0.25),
 }
 
 
