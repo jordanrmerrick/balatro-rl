@@ -84,7 +84,7 @@ def test_init_and_ref_from_same_checkpoint_with_zero_lr(tmp_path, base_ckpt):
                               ref_checkpoint=str(base_ckpt), ref_kl_coef=1.0,
                               ref_kl_scope="all"))
     assert summary["init_report"] == {"missing_keys": [], "unexpected_keys": [],
-                                     "widened_keys": []}
+                                     "widened_keys": [], "deepened_layers": []}
     rows = _rows(tmp_path / "t")
     assert [float(r["ref_kl"]) for r in rows] == pytest.approx([0.0, 0.0], abs=1e-6)
     a = torch.load(base_ckpt, weights_only=False)["model"]
@@ -131,7 +131,7 @@ def test_init_reports_missing_and_unexpected_keys(tmp_path, base_ckpt):
     before = model.state_dict()[dropped].clone()
     report = init_from_checkpoint(model, path, _vocab())
     assert report == {"missing_keys": [dropped], "unexpected_keys": ["extra_head.weight"],
-                      "widened_keys": []}
+                      "widened_keys": [], "deepened_layers": []}
     assert torch.equal(model.state_dict()[dropped], before)
     key = "global_head.weight"
     assert torch.equal(model.state_dict()[key], payload["model"][key])

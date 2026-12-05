@@ -226,3 +226,16 @@ def test_deeper_model_starts_as_the_checkpoint(tmp_path):
     with torch.no_grad():
         (l1, v1), (l2, v2) = small(batch), deep(batch)
     assert torch.allclose(l1, l2, atol=1e-5) and torch.allclose(v1, v2, atol=1e-5)
+
+
+def test_a_partly_missing_layer_is_not_treated_as_new(tmp_path):
+    from balatro.rl.ppo import build_model, deepen_as_identity
+
+    model = build_model(_cfg(tmp_path, n_layers=2), 50)
+    key = "encoder.layers.1.self_attn.out_proj.weight"
+    before = model.state_dict()[key].clone()
+    assert deepen_as_identity(model, [key]) == []
+    assert torch.equal(model.state_dict()[key], before)
+    whole = [k for k in model.state_dict() if k.startswith("encoder.layers.1.")]
+    assert deepen_as_identity(model, whole) == [1]
+    assert not model.state_dict()[key].any()

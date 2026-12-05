@@ -480,8 +480,13 @@ def deepen_as_identity(model: nn.Module, missing_keys: list[str]) -> list[int]:
     attention and feed-forward output projections are zeroed, so in the
     pre-norm encoder each new layer adds nothing until training changes it, and
     the deeper model starts out computing exactly what the checkpoint did."""
-    new = sorted({int(k.split(".")[2]) for k in missing_keys
-                  if k.startswith("encoder.layers.")})
+    missing = set(missing_keys)
+    layers = {int(k.split(".")[2]) for k in missing if k.startswith("encoder.layers.")}
+    own = model.state_dict()
+    # Only layers the checkpoint lacks entirely: a layer missing just a few
+    # tensors is a damaged checkpoint, not a deeper model.
+    new = sorted(i for i in layers
+                 if all(k in missing for k in own if k.startswith(f"encoder.layers.{i}.")))
     with torch.no_grad():
         for i in new:
             layer = model.encoder.layers[i]
