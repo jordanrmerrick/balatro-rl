@@ -163,17 +163,41 @@ def slot_name(slot: int) -> str:
     raise ValueError(slot)
 
 
+_PLAY, _DISCARD = A.PlayHand, A.Discard
+
+
 def build_mask(legal: list[A.Action]) -> tuple[np.ndarray, dict[int, list[A.Action]]]:
     """Mask over slots plus, for each unmasked slot, the legal engine actions
-    that map to it (in engine order)."""
-    mask = np.zeros(ACTION_DIM, dtype=bool)
+    that map to it (in engine order).
+
+    Plays and discards (most of a round's legal actions) take a fast path: an
+    exact type check and one subset lookup instead of :func:`slot_of`'s match;
+    the mask is written once at the end."""
+    slots: list[int] = []
     cands: dict[int, list[A.Action]] = {}
+    subset = SUBSET_INDEX.get
+    play_offset, discard_offset = OFFSETS["play_subset"], OFFSETS["discard_subset"]
     for a in legal:
-        s = slot_of(a)
-        if s is None:
-            continue
-        mask[s] = True
-        cands.setdefault(s, []).append(a)
+        kind = type(a)
+        if kind is _PLAY or kind is _DISCARD:
+            k = subset(a.cards)
+            if k is None:
+                k = _subset_index(a.cards)
+                if k is None:
+                    continue
+            s = (play_offset if kind is _PLAY else discard_offset) + k
+        else:
+            s = slot_of(a)
+            if s is None:
+                continue
+        same = cands.get(s)
+        if same is None:
+            cands[s] = [a]
+            slots.append(s)
+        else:
+            same.append(a)
+    mask = np.zeros(ACTION_DIM, dtype=bool)
+    mask[slots] = True
     return mask, cands
 
 
