@@ -320,8 +320,16 @@ RULE_FLAG_NAMES = frozenset(
 )
 
 
+_CONTENT_LOADED = False
+
+
 def load_all_content() -> None:
-    """Import every content module so registries are populated."""
+    """Import every content module so registries are populated. The package
+    walk (which lists directories) runs once per process; later calls, such as
+    the one in every ``new_run``, return at once."""
+    global _CONTENT_LOADED
+    if _CONTENT_LOADED:
+        return
     import importlib
     import pkgutil
 
@@ -329,3 +337,4 @@ def load_all_content() -> None:
 
     for mod in pkgutil.walk_packages(content.__path__, content.__name__ + "."):
         importlib.import_module(mod.name)
+    _CONTENT_LOADED = True

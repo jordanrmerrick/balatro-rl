@@ -6,6 +6,7 @@ SHOP and PACK actions are delegated to :mod:`balatro.shop`.
 
 from __future__ import annotations
 
+import functools
 import itertools
 from typing import Any
 
@@ -87,6 +88,16 @@ def _subsets(n: int, forced: int | None) -> list[tuple[int, ...]]:
     return out
 
 
+@functools.lru_cache(maxsize=256)
+def _card_actions(n: int, forced: int | None, can_discard: bool) -> tuple[A.Action, ...]:
+    """Every play (and discard) of a hand of ``n`` cards. Actions are frozen,
+    so the same objects are shared between calls; rounds rebuild these lists on
+    every step otherwise."""
+    subs = _subsets(n, forced)
+    plays = tuple(A.PlayHand(s) for s in subs)
+    return plays + tuple(A.Discard(s) for s in subs) if can_discard else plays
+
+
 def _forced_index(run: Run) -> int | None:
     r = run.round
     if r is None or r.forced_card_uid is None:
@@ -132,11 +143,7 @@ def legal_actions(run: Run) -> list[A.Action]:
     if p is Phase.ROUND:
         r = run.round
         assert r is not None
-        forced = _forced_index(run)
-        subs = _subsets(len(r.hand), forced)
-        out = [A.PlayHand(s) for s in subs]
-        if r.discards_left > 0:
-            out += [A.Discard(s) for s in subs]
+        out = list(_card_actions(len(r.hand), _forced_index(run), r.discards_left > 0))
         return out + anytime_actions(run)
     from . import shop
 
