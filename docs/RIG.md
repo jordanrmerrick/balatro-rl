@@ -51,6 +51,8 @@ uv run --extra rig rig status
 powershell -ExecutionPolicy Bypass -File install-agent.ps1
 ```
 
+The installer also stops Windows from restarting the PC by itself, so jobs aren't cut off. It turns off automatic update restarts while you're signed in, sets active hours to 8:00–2:00, and turns on wake timers. This shows a UAC prompt once, and only when something needs changing. The previous values are saved, and `-Uninstall` restores them; `-NoSystemSettings` skips this. Windows 10 Home may ignore the no-restart policy, but active hours still apply.
+
 The first run installs uv and the agent, creates `%APPDATA%\balatro-rig\config.toml` and opens it in Notepad. Fill in the `[store]` section, then run the installer again. It checks the setup (`rig agent doctor`), adds the agent to Windows startup and starts it. Running it later updates the agent. `-Uninstall` removes it from startup but keeps the job folders and config.
 
 ## Everyday use
