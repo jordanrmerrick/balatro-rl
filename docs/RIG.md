@@ -21,7 +21,7 @@ The commit must be on GitHub, since that's where the PC gets the code. For `scri
 - **Freeze now**: the job's processes are suspended at once without saving; they keep their memory, including GPU memory, and **Unfreeze** continues them exactly where they were.
 - **Auto-pause**: while Steam reports a running game, or a program listed in the config runs, the job pauses; it resumes two minutes after the game closes.
 - **Quit**: the job saves and stops, then the agent exits; it starts again with Windows.
-- **Sleep**: while a job runs, the agent keeps Windows from going to sleep (the screen still turns off); when idle or paused, the PC sleeps as usual.
+- **Sleep**: while the agent runs with "Accept new jobs" on, or a job runs, it keeps Windows from going to sleep (the screen still turns off). Untick "Accept new jobs", pause or quit, and the PC sleeps as usual. `keep_awake = "while_training"` in the config keeps it awake only during jobs.
 
 The tray icon is green while training, grey when idle, amber when paused and blue when frozen. Hovering over it shows the job and its progress. The same controls work from a terminal: `rig agent pause`, `rig agent resume`, `rig agent freeze`, `rig agent accept off` and `rig agent status`. The submitting machine can ask for `rig pause`, `rig resume` and `rig cancel`, but it can never make the PC run anything while the PC is paused or not accepting work.
 

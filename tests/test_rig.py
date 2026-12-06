@@ -474,10 +474,26 @@ def test_quit_flag_stops_the_agent_loop(tmp_path, store, repo):
 def test_keeps_the_pc_awake_only_while_a_job_runs(tmp_path, store, repo):
     calls = []
     spec = queue(store, repo)
-    agent = agent_for(tmp_path, store, repo, awake=calls.append)
+    agent = agent_for(tmp_path, store, repo, awake=calls.append, keep_awake="while_training")
     drive(agent, is_state(store, spec.id, J.SUCCEEDED))
     agent.tick()
     assert calls == [True, False]
+
+
+def test_keeps_the_pc_awake_while_accepting_jobs(tmp_path, store, repo):
+    calls = []
+    agent = agent_for(tmp_path, store, repo, awake=calls.append)  # default: while_accepting
+    agent.tick()
+    assert calls == [True]  # idle but available
+    update_control(agent.home, "test", accepting=False)
+    agent.tick()
+    assert calls == [True, False]  # not accepting: the PC may sleep
+    update_control(agent.home, "test", accepting=True, paused=True)
+    agent.tick()
+    assert calls == [True, False]  # paused: still may sleep
+    update_control(agent.home, "test", paused=False)
+    agent.tick()
+    assert calls == [True, False, True]
 
 
 def test_cli_splits_the_job_command_at_double_dash():

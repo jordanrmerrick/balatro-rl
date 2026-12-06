@@ -55,6 +55,10 @@ class AgentConfig:
     log_sync_seconds: float = 30.0
     pause_timeout_seconds: float = 180.0  # then the job is killed (resumes from its last save)
     job_priority: str = "below_normal"  # "normal" | "below_normal" | "idle"
+    # Keep Windows from sleeping: "while_accepting" (whenever the agent runs with
+    # "Accept new jobs" on, or a job runs), "while_training" (only while a job
+    # runs) or "never". The screen can still turn off.
+    keep_awake: str = "while_accepting"
     github_token: str = ""  # only needed for private repositories
     auto_pause: AutoPause = field(default_factory=AutoPause)
 

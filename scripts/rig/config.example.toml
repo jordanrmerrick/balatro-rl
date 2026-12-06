@@ -36,6 +36,10 @@ pause_timeout_seconds = 180
 # Job processes run at "below_normal" priority so the PC stays responsive.
 # Other choices: "normal", "idle".
 job_priority = "below_normal"
+# Keep the PC from sleeping (the screen can still turn off):
+#   "while_accepting": whenever the agent runs with "Accept new jobs" on;
+#   "while_training":  only while a job runs;  "never": leave sleep to Windows.
+keep_awake = "while_accepting"
 # Only needed if the repository is private: a read-only GitHub token.
 github_token = ""
 

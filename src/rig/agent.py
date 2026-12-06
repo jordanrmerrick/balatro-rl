@@ -447,7 +447,13 @@ class Agent:
 
     def _report(self, now: float, control) -> None:
         self.mode = self.describe(control)
-        busy = self.current is not None and not (self.current.frozen and control.frozen)
+        training = self.current is not None and not (self.current.frozen and control.frozen)
+        available = control.accepting and not control.paused
+        busy = {
+            "while_training": training,
+            "while_accepting": training or available,
+            "never": False,
+        }.get(self.cfg.keep_awake, training)
         if busy != self._awake:
             with contextlib.suppress(Exception):
                 self.awake(busy)
