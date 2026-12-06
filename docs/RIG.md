@@ -20,6 +20,7 @@ The commit must be on GitHub, since that's where the PC gets the code. For `scri
 - **Pause training**: the running job saves after its current update and exits; nothing runs until **Resume training**.
 - **Freeze now**: the job's processes are suspended at once without saving; they keep their memory, including GPU memory, and **Unfreeze** continues them exactly where they were.
 - **Auto-pause**: while Steam reports a running game, or a program listed in the config runs, the job pauses; it resumes two minutes after the game closes.
+- **Training hours**: `[agent.schedule] hours = "09:00-20:00"` runs jobs only then. At the end the job saves and pauses, and it resumes when the hours begin. With `sleep_outside = true` the agent also puts the PC to sleep once nobody has used it for 15 minutes, and a Windows wake timer wakes it at the start time.
 - **Quit**: the job saves and stops, then the agent exits; it starts again with Windows.
 - **Sleep**: while the agent runs with "Accept new jobs" on, or a job runs, it keeps Windows from going to sleep (the screen still turns off). Untick "Accept new jobs", pause or quit, and the PC sleeps as usual. `keep_awake = "while_training"` in the config keeps it awake only during jobs.
 

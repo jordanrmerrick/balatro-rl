@@ -29,8 +29,9 @@ from typing import Any
 from . import __version__
 from . import jobs as J
 from .config import AgentConfig
-from .control import read_control, update_control, write_status
+from .control import read_control, read_status, update_control, write_status
 from .runner import JobRun
+from .schedule import ensure_wake_task, sleep_pc, user_idle_seconds
 from .store import Store, create_json, get_json, put_json
 
 Detector = Callable[[], str | None]
@@ -125,12 +126,19 @@ class Agent:
         clock: Callable[[], float] = time.time,
         gpu: Callable[[], str] = gpu_summary,
         awake: Callable[[bool], None] = keep_awake,
+        idle: Callable[[], float | None] = user_idle_seconds,
+        sleeper: Callable[[], None] = sleep_pc,
+        wake_task: Callable[[str], str] = ensure_wake_task,
     ):
         self.cfg, self.store, self.home, self.clock = cfg, store, Path(home), clock
         self.detectors = default_detectors(cfg) if detectors is None else detectors
         self.gpu = gpu
         self.awake = awake
         self._awake = False
+        self.idle, self.sleeper, self.wake_task = idle, sleeper, wake_task
+        self.off_hours = False  # outside the schedule's hours
+        self._slept = False  # already put the PC to sleep this off period
+        self._wake_task_set = False
         self.home.mkdir(parents=True, exist_ok=True)
         self.current: JobRun | None = None
         self.state: dict[str, Any] = {}
@@ -195,7 +203,11 @@ class Agent:
             self._recovered = True
         control = read_control(self.home)
         self._check_auto_pause(now)
-        local_pause = control.paused or self.auto_reason is not None
+        sched = self.cfg.schedule
+        self.off_hours = not sched.allows(time.localtime(now))
+        if not self.off_hours:
+            self._slept = False
+        local_pause = control.paused or self.auto_reason is not None or self.off_hours
         if self.current is not None:
             self._manage_current(now, control, local_pause)
         if (
@@ -205,6 +217,36 @@ class Agent:
         ):
             self._start_next(now, control.accepting)
         self._report(now, control)
+        self._maybe_sleep(control)
+
+    def _maybe_sleep(self, control) -> None:
+        """Outside training hours, with the job stopped: put the PC to sleep
+        once nobody has used it for a while (and no game runs)."""
+        sched = self.cfg.schedule
+        if not (sched.sleep_outside and sched.window):
+            return
+        if not self._wake_task_set and sched.wake_at_start:
+            self._wake_task_set = True
+            self._log(self.wake_task(sched.start))
+        if not self.off_hours or self._slept or self.current is not None or self.auto_reason:
+            return
+        idle = self.idle()
+        if idle is None or idle < sched.idle_minutes * 60:
+            return
+        self._slept = True
+        self._log(f"outside {sched.hours}: putting the PC to sleep (idle {idle / 60:.0f} min)")
+        self.mode = f"asleep until {sched.start}"
+        with contextlib.suppress(Exception):
+            put_json(
+                self.store,
+                J.worker_key(self.cfg.name),
+                {**read_status(self.home), "mode": self.mode, "updated_at": self.clock()},
+            )
+        self.sleeper()
+
+    def _log(self, msg: str) -> None:
+        with contextlib.suppress(OSError), (self.home / "agent.log").open("a") as f:
+            f.write(f"{time.ctime()} {msg}\n")
 
     def _check_auto_pause(self, now: float) -> None:
         reason = None
@@ -282,6 +324,8 @@ class Agent:
     def _local_reason(self, control) -> str:
         if self.auto_reason:
             return f"auto: {self.auto_reason}"
+        if self.off_hours and not control.paused:
+            return f"schedule: outside {self.cfg.schedule.hours}"
         return "local"
 
     def _ended(self, rc: int) -> None:
@@ -443,12 +487,17 @@ class Agent:
             return "paused by you"
         if self.auto_reason:
             return f"paused: {self.auto_reason}"
+        if self.off_hours:
+            return (
+                f"outside training hours ({self.cfg.schedule.hours}), back at "
+                f"{self.cfg.schedule.start}"
+            )
         return "idle, waiting for jobs" if control.accepting else "idle, not accepting new jobs"
 
     def _report(self, now: float, control) -> None:
         self.mode = self.describe(control)
         training = self.current is not None and not (self.current.frozen and control.frozen)
-        available = control.accepting and not control.paused
+        available = control.accepting and not control.paused and not self.off_hours
         busy = {
             "while_training": training,
             "while_accepting": training or available,

@@ -43,6 +43,18 @@ keep_awake = "while_accepting"
 # Only needed if the repository is private: a read-only GitHub token.
 github_token = ""
 
+[agent.schedule]
+# Training hours, local time ("" = any time). Outside them the running job
+# saves and pauses, nothing new starts, and the job resumes when they begin.
+hours = ""                  # for example "09:00-20:00"
+days = []                   # for example ["mon", "tue", "wed", "thu", "fri"]; [] = every day
+# When the hours end and the job has stopped, put the PC to sleep, once nobody
+# has used it for idle_minutes and no game is running (once per evening: wake
+# it yourself and it stays awake). A Windows wake timer wakes it at the start.
+sleep_outside = false
+idle_minutes = 15
+wake_at_start = true
+
 [agent.auto_pause]
 # Pause while Steam says a game is running, and while any of these programs
 # runs; resume once they have been gone for resume_after_seconds.

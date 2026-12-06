@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .schedule import Schedule
+
 IS_WINDOWS = sys.platform == "win32"
 
 
@@ -61,6 +63,7 @@ class AgentConfig:
     keep_awake: str = "while_accepting"
     github_token: str = ""  # only needed for private repositories
     auto_pause: AutoPause = field(default_factory=AutoPause)
+    schedule: Schedule = field(default_factory=Schedule)
 
 
 @dataclass
@@ -86,5 +89,6 @@ def parse_config(raw: dict[str, Any], path: Path | None = None) -> Config:
         store.setdefault("secret_access_key", os.environ.get("RIG_S3_SECRET_ACCESS_KEY"))
     a = dict(raw.get("agent", {}))
     auto = AutoPause(**a.pop("auto_pause", {}))
-    agent = AgentConfig(**a, auto_pause=auto)
+    schedule = Schedule(**a.pop("schedule", {}))
+    agent = AgentConfig(**a, auto_pause=auto, schedule=schedule)
     return Config(store=store, agent=agent, submit=dict(raw.get("submit", {})), path=path)

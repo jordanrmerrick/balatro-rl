@@ -535,3 +535,109 @@ def test_find_job_prefers_an_exact_name(store):
     assert find_job(store, "b16") == "20260101-000002-cal_w8_gpu_b16"
     with pytest.raises(SystemExit):
         find_job(store, "cal")
+
+
+def test_schedule_windows():
+    from rig.schedule import Schedule, parse_hours
+
+    def at(h, m=0, wday=0):
+        return time.struct_time((2026, 12, 7, h, m, 0, wday, 341, -1))
+
+    day = Schedule(hours="09:00-20:00")
+    assert not day.allows(at(8, 59)) and day.allows(at(9)) and day.allows(at(19, 59))
+    assert not day.allows(at(20)) and day.start == "09:00"
+    night = Schedule(hours="22:00-06:00", days=["fri"])
+    assert night.allows(at(23, wday=4)) and night.allows(at(5, wday=5))  # Fri night into Sat
+    assert not night.allows(at(23, wday=5)) and not night.allows(at(12, wday=4))
+    assert Schedule().allows(at(3)) and parse_hours("") is None
+    for bad in ("9-20", "09:00", "25:00-26:00", "10:00-10:00"):
+        with pytest.raises(ValueError):
+            parse_hours(bad)
+    with pytest.raises(ValueError):
+        Schedule(hours="09:00-20:00", days=["funday"])
+
+
+def test_training_hours_pause_sleep_and_resume(tmp_path, store, repo):
+    from rig.schedule import Schedule
+
+    t0 = time.time()
+    base = [time.mktime((2026, 12, 7, 10, 0, 0, 0, 0, -1))]
+
+    def clock():
+        return base[0] + (time.time() - t0)
+
+    def jump_to(h, m, day=7):
+        base[0] = time.mktime((2026, 12, day, h, m, 0, 0, 0, -1)) - (time.time() - t0)
+
+    slept, awake, idle = [], [], [3600.0]
+    spec = queue(store, repo, args=["--updates", "60", "--sleep", "0.1"])
+    cfg = AgentConfig(
+        name="pc",
+        allowed_repos=[str(repo)],
+        poll_seconds=0,
+        heartbeat_seconds=0,
+        sync_seconds=0,
+        log_sync_seconds=0,
+        pause_timeout_seconds=10,
+        job_priority="normal",
+        auto_pause=AutoPause(steam_games=False),
+        schedule=Schedule(hours="09:00-20:00", sleep_outside=True),
+    )
+    wake = []
+    agent = Agent(
+        cfg,
+        store,
+        tmp_path / "home",
+        detectors=[],
+        gpu=lambda: "",
+        clock=clock,
+        awake=awake.append,
+        idle=lambda: idle[0],
+        sleeper=lambda: slept.append(1),
+        wake_task=lambda start: wake.append(start) or "ok",
+    )
+    drive(agent, is_state(store, spec.id, J.RUNNING))
+    assert wake == ["09:00"] and awake[-1] is True
+    jump_to(20, 1)  # the evening: the job saves and pauses, and the PC may sleep
+    drive(agent, is_state(store, spec.id, J.PAUSED))
+    assert state_of(store, spec.id)["pause_reason"] == "schedule: outside 09:00-20:00"
+    agent.tick()
+    assert slept == [1] and awake[-1] is False
+    for _ in range(5):
+        agent.tick()
+    assert slept == [1] and state_of(store, spec.id)["state"] == J.PAUSED  # sleeps once
+    jump_to(9, 1, day=8)  # next morning: it resumes by itself
+    drive(agent, is_state(store, spec.id, J.SUCCEEDED), timeout=90)
+    assert rows(store, spec.id)[-1] == "60"
+
+
+def test_does_not_sleep_while_someone_uses_the_pc(tmp_path, store, repo):
+    from rig.schedule import Schedule
+
+    slept = []
+    cfg = AgentConfig(
+        name="pc",
+        allowed_repos=[str(repo)],
+        poll_seconds=0,
+        heartbeat_seconds=0,
+        auto_pause=AutoPause(steam_games=False),
+        schedule=Schedule(hours="09:00-09:01", sleep_outside=True, wake_at_start=False),
+    )
+    night = time.mktime((2026, 12, 7, 23, 0, 0, 0, 0, -1))
+    idle = [60.0]
+    agent = Agent(
+        cfg,
+        store,
+        tmp_path / "home",
+        detectors=[],
+        gpu=lambda: "",
+        clock=lambda: night,
+        awake=lambda on: None,
+        idle=lambda: idle[0],
+        sleeper=lambda: slept.append(1),
+    )
+    agent.tick()
+    assert not slept and agent.mode.startswith("outside training hours")
+    idle[0] = 16 * 60
+    agent.tick()
+    assert slept == [1]
